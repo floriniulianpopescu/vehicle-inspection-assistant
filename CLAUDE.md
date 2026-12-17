@@ -12,4 +12,5 @@ evidence rules (source tag + confidence on every claim, unknowns go to
   "Pasul următor", "Salvează…" or any final button. The inspector checks
   the typed values against reality and moves on. Decided by the owner on 2026-12-17.
 - Never set verdicts (Rezultat, Conformitate dropdowns, deficiencies) automatically.
+- Odometer: type only "Indicație odometru", never "Confirmare indicație odometru".
 - `sessions/` holds raw recordings with personal data — gitignored, never commit it.

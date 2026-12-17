@@ -20,6 +20,8 @@ Development happens on Linux (Mint); the target is Windows station PCs.
    - It **never advances or saves**: no "Pasul următor", no "Salvează…", no final button.
      The inspector checks that the typed values match reality, then moves on.
    - It never sets verdicts: Rezultat, the Conformitate dropdowns, deficiencies.
+   - Odometer: it may type **only "Indicație odometru"**. "Confirmare indicație odometru"
+     is always typed by the inspector (the deliberate second entry). Decided 2026-12-17, Q-024.
    - Safeguards: show the source report next to the values it typed; type nothing if a
      value is unreadable or the report does not match the car (plate/date); only fill empty
      fields; keep a local log of what was read and typed.
