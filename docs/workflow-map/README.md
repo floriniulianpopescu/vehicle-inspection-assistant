@@ -14,6 +14,7 @@ See `../plan.md` for the overall plan and working rules.
 | `automation-candidates.md` | Candidate features with a green / amber / red risk class |
 | `open-questions.md` | Numbered questions `Q-001…` with status |
 | `glossary.md` | Romanian ↔ English terms |
+| `ahk-inventory.md` | Every AutoHotkey script: hotkey, what it does, what it compensates for, risk |
 
 ## Evidence rules
 
@@ -27,6 +28,7 @@ Every claim carries a **source tag** and a **confidence**:
 | `[screenshot:<file>]` | Seen in a screenshot |
 | `[probe]` | Seen with Accessibility Insights / Inspect.exe |
 | `[observed]` | Seen in person at a station |
+| `[install]` | Seen in a station PC's installed program files |
 
 Confidence: **high** (seen in a recording/probe/in person), **medium** (two independent
 verbal or script sources agree), **low** (one verbal source, or inferred).

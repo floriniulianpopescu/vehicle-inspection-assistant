@@ -14,9 +14,15 @@ Development happens on Linux (Mint); the target is Windows station PCs.
    clicks, keys, focus changes, window switches, copy/paste, popups, errors, hesitations.
 2. Every fact in the workflow map carries a source tag and a confidence level
    (see `workflow-map/README.md`). Unknowns are written down as open questions, never guessed.
-3. Human in the loop: the assistant **never enters inspection results or verdicts and
-   never submits anything**. The inspector presses the final button. (To be confirmed
-   with clients — see Q-003.)
+3. Human in the loop (decided by the owner on 2026-12-17, see Q-003 / Q-025):
+   - The assistant **may type measurement values** read from the equipment reports
+     (brake coefficients, emission values) into the SIRAR fields.
+   - It **never advances or saves**: no "Pasul următor", no "Salvează…", no final button.
+     The inspector checks that the typed values match reality, then moves on.
+   - It never sets verdicts: Rezultat, the Conformitate dropdowns, deficiencies.
+   - Safeguards: show the source report next to the values it typed; type nothing if a
+     value is unreadable or the report does not match the car (plate/date); only fill empty
+     fields; keep a local log of what was read and typed.
 
 ## Phases
 

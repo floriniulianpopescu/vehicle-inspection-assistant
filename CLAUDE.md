@@ -7,5 +7,9 @@ Windows assistant for the ITP workflow in the RAR application (Romania).
 evidence rules (source tag + confidence on every claim, unknowns go to
 `docs/workflow-map/open-questions.md`, never guess).
 
-- Never enter inspection results/verdicts or submit anything automatically.
+- The assistant may **type measurement values** (brake and emission results read from the
+  equipment report PNGs) into SIRAR, but **never advances, saves or submits**: it never presses
+  "Pasul următor", "Salvează…" or any final button. The inspector checks
+  the typed values against reality and moves on. Decided by the owner on 2026-12-17.
+- Never set verdicts (Rezultat, Conformitate dropdowns, deficiencies) automatically.
 - `sessions/` holds raw recordings with personal data — gitignored, never commit it.
