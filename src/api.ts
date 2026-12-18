@@ -26,6 +26,8 @@ export type View = {
   /** Every open SIRAR window and what was recognized in it. */
   windows: { id: number; text: string; active: boolean }[];
   profiles: Profile[];
+  /** Names of login buttons without a stamp of the same name in the stamp app. */
+  noStamp: string[];
   note: { running: boolean; failed: boolean; text: string } | null;
   checks: { text: string; verdict: "good" | "unsure" | "bad" }[];
   photosRoot: string | null;

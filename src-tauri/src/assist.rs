@@ -61,6 +61,8 @@ pub struct Operation {
     pub folder: Option<CarFolder>,
     /// Why there is no folder, once it was looked for.
     pub no_folder: Option<String>,
+    /// Some report in the folder could not be stamped.
+    pub unstamped: bool,
     pub facts: Facts,
     preview: Preview,
     /// The size of the page with "ITP salvat" at the last look, to tell when it is complete.
@@ -107,6 +109,9 @@ impl Operation {
                 (None, Some(reason)) => reason.clone(),
                 (None, None) => "caut dosarul…".into(),
             });
+            if self.unstamped {
+                parts.push("rapoarte neștampilate".into());
+            }
         }
         parts.join(" · ")
     }
@@ -268,6 +273,7 @@ fn odometer(nodes: &[Node], boxes: &[(usize, String)], op: &mut Operation) -> Op
         op.km = Some(km);
         op.folder = None;
         op.no_folder = None;
+        op.unstamped = false;
     }
     let second = find(true)?;
     let confirmation = nodes[second].value.trim();

@@ -29,6 +29,10 @@ Tauri 2 + Rust + React, like the other two apps in the suite. Interface in Roman
   - search: from the CIV, or the last 4 of the VIN, fills in the rest of a car already identified
   - prints Raport ITP and Certificat ITP once, on the default printer, after the PDF has loaded
   - copies the odometer to its confirmation box and finds the car's photo folder by it
+  - stamps the brake, gas and opacimeter reports named `raport…` in that folder with the stamp of
+    the inspector who logged in: the one with the same name as the login button in the suite's
+    stamp app, at its saved position. The original goes to the Recycle Bin. Nothing is stamped
+    twice, or after a login without the assistant's button
   - fills in brake and emission values read from the reports; selects "Rezultatele sunt
     conforme" for each only if the report says "Admis" and the values meet the RNTR 1 limits
   - shows every filled-in value against its RNTR 1 limit, also when the inspector changes it
@@ -87,6 +91,7 @@ anyone at the unlocked PC can log in as any configured inspector.
 | `src-tauri/src/limits.rs` | The official limits (RNTR 1, annexes 11 and 13) |
 | `src-tauri/src/reports.rs`, `ocr.rs` | Read the equipment reports |
 | `src-tauri/src/folders.rs` | Finds the car's folder, picks and renames files |
+| `src-tauri/src/stamp.rs` | Stamps the reports for the inspector who logged in |
 | `src-tauri/src/store.rs` | The encrypted car database |
 | `src-tauri/src/probe.rs` | Masked structure reports |
 

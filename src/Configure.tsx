@@ -70,7 +70,10 @@ export function Configure({ view, onChange }: { view: View; onChange: (view: Vie
             onClick={() => open(profile)}
           >
             <span className="truncate font-medium">{profile.name}</span>
-            <span className="text-xs text-slate-600">{keyLabel(profile.hotkey) || "fără tastă"}</span>
+            <span className="shrink-0 text-xs text-slate-600">
+              {view.noStamp.includes(profile.name) && <span className="text-amber-800">fără ștampilă · </span>}
+              {keyLabel(profile.hotkey) || "fără tastă"}
+            </span>
           </button>
         ))}
         <button
@@ -151,7 +154,7 @@ export function Configure({ view, onChange }: { view: View; onChange: (view: Vie
       }}
     >
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1">
-        {text("name", "Numele butonului")}
+        {text("name", "Numele butonului", "La fel ca numele ștampilei, pentru ștampilarea automată a rapoartelor.")}
         <label className="block text-xs text-slate-700">
           Tastă
           <span className="flex gap-1.5">

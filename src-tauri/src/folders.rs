@@ -238,15 +238,18 @@ pub fn alternative(fuel: &str) -> bool {
 
 pub fn file_for(folder: &CarFolder, slot: Slot) -> Option<PathBuf> {
     let report = |fits: &dyn Fn(&Report) -> bool| folder.report(fits).map(|(file, _)| file.clone());
-    let photo = |part: &str| {
-        let mut found = images(&folder.path).into_iter().filter(|p| normalize(&name(p)).contains(part));
-        found.next().filter(|_| found.next().is_none())
+    // The tablet's own file name, or else the only one like it.
+    let photo = |own: &str, part: &str| {
+        let photos = images(&folder.path);
+        let exact = photos.iter().find(|p| normalize(&name(p)) == format!("{own}.jpg")).cloned();
+        let mut alike = photos.into_iter().filter(|p| normalize(&name(p)).contains(part));
+        exact.or_else(|| alike.next().filter(|_| alike.next().is_none()))
     };
     match slot {
-        Slot::Vehicle => photo("ansamblu"),
-        Slot::BrakeArea => photo("stand_fran"),
-        Slot::Engine => photo("motor"),
-        Slot::Odometer => photo("odometru"),
+        Slot::Vehicle => photo("ansamblu_vehicul", "ansamblu"),
+        Slot::BrakeArea => photo("stand_frane", "stand_fran"),
+        Slot::Engine => photo("compartiment_motor", "motor"),
+        Slot::Odometer => photo("odometru", "odometru"),
         Slot::BrakeReport => report(&|r| r.kind == Kind::Brakes),
         Slot::GasReport => {
             report(&|r| r.kind == Kind::Gas && !alternative(&r.fuel)).or_else(|| report(&|r| r.kind == Kind::Smoke))
@@ -342,19 +345,19 @@ mod tests {
     #[test]
     fn slots_and_their_files() {
         let root = tree(&[]);
-        for photo in ["ansamblu_vehicul.jpg", "stand_frane.jpg", "compartiment_motor.jpg", "odometru.jpg"] {
+        for photo in ["ansamblu_vehicul.jpg", "stand_frane.jpg", "compartiment_motor.jpg", "odometru.jpg", "odometru 2.jpg"] {
             put(root.path(), &format!("B01ABC/{photo}"), "");
         }
         put(root.path(), "B01ABC/raport_1_1.png", "brakes B01ABC 1");
         put(root.path(), "B01ABC/raport_1_2.png", "gas B01ABC 1");
         let folder = scan(root.path()).remove(0);
         for (text, file) in [
-            ("fotografie finala ansamblu vehicul cu ecuson vizibil", "ansamblu_vehicul.jpg"),
-            ("zona test franare", "stand_frane.jpg"),
-            ("compartiment motor", "compartiment_motor.jpg"),
-            ("odometru", "odometru.jpg"),
-            ("listing franare", "raport_1_1.png"),
-            ("listing poluare", "raport_1_2.png"),
+            ("captura foto la finalul itp cu ansamblu vehicul cu ecusonul vizibil", "ansamblu_vehicul.jpg"),
+            ("captura foto zona stand franare", "stand_frane.jpg"),
+            ("captura foto compartiment motor", "compartiment_motor.jpg"),
+            ("captura foto odometru", "odometru.jpg"),
+            ("captura foto listing franare", "raport_1_1.png"),
+            ("captura foto listing poluare", "raport_1_2.png"),
         ] {
             assert_eq!(name(&file_for(&folder, slot(text).unwrap()).unwrap()), file, "{text}");
         }

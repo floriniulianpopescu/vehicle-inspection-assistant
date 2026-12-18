@@ -24,5 +24,9 @@ evidence rules (source tag + confidence on every claim, unknowns go to
   deficiencies or any other verdict.
 - Odometer: the inspector types "Indicație odometru"; the assistant copies it to
   "Confirmare indicație odometru" (owner, 2026-12-18; replaces the 2026-12-17 decision).
+- Stamping (owner, 2026-12-18; every inspector agreed): after the folder is found by the odometer,
+  the brake, gas and opacimeter reports named `raport…` get the stamp of the inspector whose login
+  button was used (same name in `vehicle-inspection-stamp`). Never a stamp when the login was done
+  another way, never two stamps on a report, never the diagnosis report.
 - Never commit real reports, plates or VINs; tests use made-up ones.
 - `sessions/` holds raw recordings with personal data — gitignored, never commit it.

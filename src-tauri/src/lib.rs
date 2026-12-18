@@ -9,6 +9,7 @@ mod reports;
 mod screen;
 mod settings;
 mod sirar;
+mod stamp;
 mod store;
 
 use std::collections::{HashMap, HashSet};
@@ -28,6 +29,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use settings::{Profile, Secrets, Settings};
 use sirar::{Page, Reader, WindowId};
+use stamp::Stamper;
 use store::Store;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -48,6 +50,8 @@ const COMPACT_WIDTH: f64 = 240.0;
 /// The same as in tauri.conf.json.
 const FULL_MIN: (f64, f64) = (280.0, 240.0);
 const LOGIN_POLL: Duration = Duration::from_millis(200);
+/// A login form still shown this long after a login is a new one.
+const LOGIN_LEFT: Duration = Duration::from_secs(10);
 /// How long SIRAR may take to show a text that was written in a box.
 const LOGIN_KEPT: Duration = Duration::from_secs(3);
 /// How long to look for the login form, and then for each next screen.
@@ -77,7 +81,12 @@ struct Inner {
     store: Option<Store>,
     /// What each SIRAR window is doing.
     operations: HashMap<WindowId, Operation>,
-    /// The same, as last shown.
+    /// The button used for the last login in each window, and when. The reports get the
+    /// stamp with its name.
+    logins: HashMap<WindowId, (u64, Instant)>,
+    /// Login buttons that have no stamp with the same name.
+    no_stamp: HashSet<String>,
+    /// The operations, as last shown.
     windows: Vec<WindowView>,
     settings: Settings,
     photos: Photos,
@@ -135,6 +144,8 @@ struct View {
     cars: Vec<CarView>,
     windows: Vec<WindowView>,
     profiles: Vec<Profile>,
+    /// Names of login buttons without a stamp.
+    no_stamp: HashSet<String>,
     photos_root: Option<String>,
     photos: Photos,
     note: Option<Note>,
@@ -166,6 +177,7 @@ impl Inner {
                 .collect(),
             windows: self.windows.clone(),
             profiles: self.settings.profiles.clone(),
+            no_stamp: self.no_stamp.clone(),
             photos_root: self.settings.photos_root.as_ref().map(|p| p.to_string_lossy().into_owned()),
             photos: self.photos.clone(),
             note: self.note.clone(),
@@ -178,6 +190,12 @@ impl Inner {
             reports_dir: self.dir.join("probe").to_string_lossy().into_owned(),
             save_error: self.save_error.clone(),
         }
+    }
+
+    /// The name of the button used for the login in this window.
+    fn inspector(&self, window: WindowId) -> Option<String> {
+        let (id, _) = self.logins.get(&window)?;
+        self.settings.profiles.iter().find(|p| p.id == *id).map(|p| p.name.clone())
     }
 
     fn save(&mut self) {
@@ -261,6 +279,12 @@ fn watch(app: AppHandle, shared: Shared) {
                 if !inner.watching {
                     break;
                 }
+                // Somebody else may be logging in without the assistant.
+                if screen == screen::Screen::Login
+                    && inner.logins.get(&window).is_some_and(|(_, at)| at.elapsed() > LOGIN_LEFT)
+                {
+                    inner.logins.remove(&window);
+                }
                 let operation = inner.operations.entry(window).or_default();
                 if inner.board.observe(operation, &screen, &page.nodes, in_front, now_ms()) {
                     inner.save();
@@ -316,6 +340,7 @@ fn watch(app: AppHandle, shared: Shared) {
         {
             let mut inner = lock(&shared);
             inner.operations.retain(|w, _| windows.contains(w));
+            inner.logins.retain(|w, _| windows.contains(w));
             let mut shown: Vec<WindowView> = inner
                 .operations
                 .iter()
@@ -385,13 +410,21 @@ fn perform(reader: &Reader, window: WindowId, page: &Page, action: Action) -> Re
     })
 }
 
-/// Reads today's reports as they arrive, and finds the folder for each car by its mileage.
+/// Reads today's reports as they arrive, finds the folder for each car by its mileage, and
+/// stamps the reports in it.
 fn find_photos(app: AppHandle, shared: Shared) {
     let mut library = Library::default();
+    let mut stamper = Stamper::new();
     loop {
+        let names: Vec<String> = lock(&shared).settings.profiles.iter().map(|p| p.name.clone()).collect();
+        let no_stamp = stamper.missing(names.iter().map(String::as_str));
         let (root, wanted) = {
             let mut guard = lock(&shared);
             let inner = &mut *guard;
+            if inner.no_stamp != no_stamp {
+                inner.no_stamp = no_stamp;
+                let _ = app.emit("state", inner.view());
+            }
             let mut wanted = Vec::new();
             for (window, op) in &inner.operations {
                 // Looked for again until the ITP is saved: a report may still arrive.
@@ -431,10 +464,43 @@ fn find_photos(app: AppHandle, shared: Shared) {
                 }
                 cars.extend(found);
             }
+            // Before the folder is used, so that no report is uploaded without its stamp.
+            let mut stamped = Vec::new();
+            for (window, km, vin, _) in &wanted {
+                let Ok(folder) = folders::find(&cars, *km, vin.as_deref()) else { continue };
+                let inspector = {
+                    let inner = lock(&shared);
+                    // Reading the pictures takes time: is this still the same ITP?
+                    let same = |op: &Operation| op.km == Some(*km) && op.process != Some(screen::Process::Identification);
+                    if !inner.watching || !inner.operations.get(window).is_some_and(same) {
+                        continue;
+                    }
+                    inner.inspector(*window)
+                };
+                let (count, problem) = stamper.stamp(folder, inspector.as_deref());
+                let done = (count > 0).then(|| {
+                    let reports = if count == 1 { "raport ștampilat".into() } else { format!("{count} rapoarte ștampilate") };
+                    format!("{reports} cu „{}”.", inspector.unwrap_or_default())
+                });
+                stamped.push((*window, done, problem));
+            }
             let mut guard = lock(&shared);
             let inner = &mut *guard;
             let mut changed = inner.photos != photos;
             inner.photos = photos;
+            for (window, done, problem) in stamped {
+                let Some(op) = inner.operations.get_mut(&window) else { continue };
+                op.unstamped = problem.is_some();
+                // The same problem is told once per ITP.
+                let problem = problem.filter(|text| op.once(text));
+                let failed = problem.is_some();
+                if let Some(text) = problem.or(done)
+                    && !inner.note.as_ref().is_some_and(|n| n.running)
+                {
+                    inner.note = Some(Note { running: false, failed, text });
+                    changed = true;
+                }
+            }
             for (window, km, vin, _) in wanted {
                 let Some(op) = inner.operations.get_mut(&window).filter(|op| op.km == Some(km)) else { continue };
                 let folder = match folders::find(&cars, km, vin.as_deref()) {
@@ -554,8 +620,16 @@ fn start_login(app: AppHandle, shared: Shared, id: u64) {
         profile
     };
     thread::spawn(move || {
-        let result = settings::secrets(id).and_then(|secrets| log_in(&profile, &secrets));
+        // The same window from start to end, whatever the inspector clicks on meanwhile.
+        let window = sirar::front().or_else(|| sirar::windows().first().copied());
+        let result = window.ok_or_else(|| "SIRAR nu este deschis.".to_string()).and_then(|window| {
+            lock(&shared).logins.remove(&window);
+            log_in(window, &profile, &settings::secrets(id)?)
+        });
         let mut inner = lock(&shared);
+        if let (Ok(()), Some(window)) = (&result, window) {
+            inner.logins.insert(window, (id, Instant::now()));
+        }
         inner.note = Some(match result {
             Ok(()) => Note { running: false, failed: false, text: format!("{}: certificate alese.", profile.name) },
             Err(text) => Note { running: false, failed: true, text: format!("{}: {text}", profile.name) },
@@ -565,13 +639,9 @@ fn start_login(app: AppHandle, shared: Shared, id: u64) {
 }
 
 /// Runs the steps from `login.rs` until both certificates are chosen.
-fn log_in(profile: &Profile, secrets: &Secrets) -> Result<(), String> {
+fn log_in(window: WindowId, profile: &Profile, secrets: &Secrets) -> Result<(), String> {
     const NOT_KEPT: &str = "SIRAR nu a păstrat datele completate. Completați dvs.";
     let reader = Reader::new()?;
-    // The same window from start to end, whatever the inspector clicks on meanwhile.
-    let window = sirar::front()
-        .or_else(|| sirar::windows().first().copied())
-        .ok_or("SIRAR nu este deschis.")?;
     let mut progress = Progress::default();
     let mut last_step = Instant::now();
     loop {
@@ -756,6 +826,8 @@ pub fn run() {
         board: Board { cars },
         store,
         operations: HashMap::new(),
+        logins: HashMap::new(),
+        no_stamp: HashSet::new(),
         windows: Vec::new(),
         photos: Photos::default(),
         settings: load_file(&dir, "settings"),

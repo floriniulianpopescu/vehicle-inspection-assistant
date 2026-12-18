@@ -35,7 +35,7 @@ SIRAR**. The answers behind each choice are in `../open-questions.md`.
 | T3 | Timer card (20 minutes) | waits; works on other cars meanwhile | counts down, notifies (built) |
 | T4 | Timer card at 00:00 | "Continuă" | — |
 | T5 | Step 1 | types Indicație odometru, Tab | copies it to "Confirmare indicație odometru" Q-035 |
-| T6 | Step 1 | — | finds today's photo folder by the odometer value Q-036 |
+| T6 | Step 1 | — | finds today's photo folder by the odometer value Q-036; stamps the reports for the logged-in inspector Q-056 |
 | T7 | Step 1 | Nume, Prenume, Serie CI; sometimes Destinație ITP; "Pasul următor" | — |
 | T8 | Step 2 | checks; may add "Coduri DTC"; "Pasul următor" | fills brake and emission values from the report PNGs; selects "Rezultatele sunt conforme" Q-034 |
 | T9 | Step 3 Deficiențe tehnice | fills in, "Pasul următor" | — |
@@ -47,8 +47,10 @@ SIRAR**. The answers behind each choice are in `../open-questions.md`.
 
 ## Photo folder
 
-Inside the folder of the current day, per plate. Report pictures are recognized by their text:
-"Stand frână - SFR1" (brakes), "Analizor gaze - AG001" (emissions), and "Raport de diagnostic
+Inside the folder of the current day, per plate. Photos by name `[verbal]` 2026-12-18 — high:
+`ansamblu_vehicul.jpg` ("Captură foto la finalul ITP cu ansamblu vehicul cu ecusonul vizibil"),
+`stand_frane.jpg` ("zona stand frânare"), `compartiment_motor.jpg`, `odometru.jpg`. Report pictures are recognized by their text:
+"Stand frână - SFR1" (brakes), "Analizor gaze - AG001" or "Opacimetru - OP001" (emissions), and "Raport de diagnostic
 al vehiculului" (OBD; not uploaded in T10) `[verbal]` — low.
 
 ## Several cars at once
