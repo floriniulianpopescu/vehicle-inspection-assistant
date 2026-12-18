@@ -70,11 +70,13 @@ pub struct Operation {
     preview: Preview,
     /// The size of the page with "ITP salvat" at the last look, to tell when it is complete.
     saved_card: usize,
-    /// The picture being sent, and for how many looks at the page.
-    uploading: Option<(Slot, u32)>,
+    /// The time of this look at the page, in milliseconds.
+    pub now: i64,
+    /// The picture being sent, and since when.
+    uploading: Option<(Slot, i64)>,
     upload_tries: HashMap<Slot, u32>,
-    /// For how many looks in a row the photo page has shown a progress bar.
-    busy: u32,
+    /// Since when the photo page has shown a progress bar.
+    busy: Option<i64>,
     /// Why no picture is being sent right now, for the log.
     pub held_up: &'static str,
     copied_km: Option<String>,
@@ -635,11 +637,12 @@ fn speed(label: &str, boxes: &[(usize, String)]) -> Option<Speed> {
     }
 }
 
-/// How long to wait for SIRAR to finish with a picture, in looks at least half a second apart.
-const UPLOAD_READS: u32 = 30;
+/// How long to wait for SIRAR to finish with a picture.
+const UPLOAD_MS: i64 = 15_000;
 const UPLOAD_TRIES: u32 = 3;
-/// A progress bar may belong to something else, or stay on the page.
-const BUSY_READS: u32 = 4;
+/// How long a progress bar holds up the first picture: the page may still be loading. After
+/// that the slots themselves show when SIRAR is done.
+const BUSY_MS: i64 = 1_500;
 
 /// Whether this is the photo page, with pictures still to be sent.
 pub fn has_empty_slots(nodes: &[Node]) -> bool {
@@ -653,13 +656,12 @@ fn uploads(nodes: &[Node], names: &[String], op: &mut Operation) -> Option<Actio
         return None;
     }
     op.held_up = "";
-    if let Some((slot, reads)) = op.uploading {
+    if let Some((slot, since)) = op.uploading {
         if !empty.iter().any(|(s, ..)| *s == slot) {
             // Never again, so a picture the inspector deletes stays deleted.
             op.once(&format!("uploaded {slot:?}"));
             op.uploading = None;
-        } else if reads < UPLOAD_READS {
-            op.uploading = Some((slot, reads + 1));
+        } else if op.now - since < UPLOAD_MS {
             op.held_up = "SIRAR does not show the last picture yet";
             return None;
         } else {
@@ -669,8 +671,9 @@ fn uploads(nodes: &[Node], names: &[String], op: &mut Operation) -> Option<Actio
     if empty.is_empty() {
         return None;
     }
-    op.busy = if nodes.iter().any(|n| n.control_type == PROGRESS_BAR) { op.busy + 1 } else { 0 };
-    if (1..BUSY_READS).contains(&op.busy) {
+    let bar = nodes.iter().any(|n| n.control_type == PROGRESS_BAR);
+    op.busy = bar.then(|| op.busy.unwrap_or(op.now));
+    if op.upload_tries.is_empty() && op.busy.is_some_and(|since| op.now - since < BUSY_MS) {
         op.held_up = "a progress bar is shown";
         return None;
     }
@@ -693,7 +696,7 @@ fn uploads(nodes: &[Node], names: &[String], op: &mut Operation) -> Option<Actio
         let tries = op.upload_tries.entry(slot).or_default();
         *tries += 1;
         if *tries <= UPLOAD_TRIES {
-            op.uploading = Some((slot, 0));
+            op.uploading = Some((slot, op.now));
             op.held_up = "";
             return Some(Action::Press { index: button, then: Then::Upload(file) });
         }
@@ -1155,8 +1158,9 @@ mod tests {
         }
         // It opened, but SIRAR never showed the picture.
         assert_eq!(sent(next(&page, None, &mut op, &[])), "f.png");
-        for _ in 0..UPLOAD_READS {
+        for _ in 0..UPLOAD_MS / 100 {
             assert_eq!(next(&page, None, &mut op, &[]), None);
+            op.now += 100;
         }
         assert!(matches!(next(&page, None, &mut op, &[]), Some(Action::Tell(t)) if t.contains("listing franare")));
         assert_eq!(sent(next(&page, None, &mut op, &[])), "g.png");
@@ -1165,8 +1169,11 @@ mod tests {
         let mut op = ready();
         let mut busy = page.clone();
         busy.push(at(PROGRESS_BAR, ""));
-        let first = (0..100).find(|_| next(&busy, None, &mut op, &[]).is_some());
-        assert_eq!(first, Some(BUSY_READS as usize - 1));
+        let first = (0..100).find(|look| {
+            op.now = look * 100;
+            next(&busy, None, &mut op, &[]).is_some()
+        });
+        assert_eq!(first, Some(BUSY_MS / 100));
     }
 
     /// Plays SIRAR: each picture shows up some looks after it was sent, some clicks open no
@@ -1185,7 +1192,7 @@ mod tests {
             ("f.png", "listing frânare"),
             ("g.png", "listing poluare"),
         ];
-        for delay in [0, 1, 3, 10, 25] {
+        for delay in [0, 1, 3, 30, 140] {
             for bar in ["never", "while sending", "always"] {
                 for failing in [0, 2] {
                     for by_hand in [None, Some("motor")] {
@@ -1194,7 +1201,8 @@ mod tests {
                         let (mut filled, mut sent) = (Vec::new(), Vec::new());
                         let mut arriving: Option<(u32, &str)> = None;
                         let (mut clicks, mut idle, mut longest) = (0, 0, 0);
-                        for look in 0..400 {
+                        for look in 0..2000 {
+                            op.now = look * 100;
                             if look == 2 {
                                 filled.extend(by_hand);
                             }
@@ -1217,7 +1225,10 @@ mod tests {
                             match next(&page, None, &mut op, &[]) {
                                 None => {}
                                 Some(Action::Press { then: Then::Upload(file), .. }) => {
-                                    longest = longest.max(std::mem::take(&mut idle));
+                                    let waited = std::mem::take(&mut idle);
+                                    if clicks > 0 {
+                                        longest = longest.max(waited);
+                                    }
                                     clicks += 1;
                                     assert!(arriving.is_none(), "two at the same time");
                                     if clicks <= failing {
@@ -1234,8 +1245,8 @@ mod tests {
                         let case = format!("{delay} {bar} {failing} {by_hand:?}: {sent:?}");
                         assert_eq!(filled.len(), titles.len(), "{case}");
                         assert_eq!(sent.len() + by_hand.iter().len(), titles.len(), "{case}");
-                        // The next picture follows almost at once.
-                        assert!(longest <= delay + 1 + BUSY_READS, "{longest} looks, {case}");
+                        // The next picture follows at the very look that shows the one before.
+                        assert!(longest <= delay + 1, "{longest} looks, {case}");
                     }
                 }
             }

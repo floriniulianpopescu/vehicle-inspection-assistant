@@ -38,6 +38,8 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 const POLL: Duration = Duration::from_millis(500);
+/// While a photo is on its way, so the next one follows at once.
+const UPLOAD_POLL: Duration = Duration::from_millis(60);
 /// SIRAR windows that are not in front only need their saves noticed.
 const BACKGROUND_POLL: Duration = Duration::from_secs(5);
 /// Reading may take at most about 1/6 of the time, however slow the PC is.
@@ -232,8 +234,9 @@ fn now_ms() -> i64 {
 
 /// The pause before the next look. Only reading slows SIRAR down, so only that counts: the time
 /// spent on an upload or a print must not delay the next step.
-fn rest(reading: Duration) -> Duration {
-    POLL.max(reading.min(Duration::from_secs(2)) * REST_FACTOR)
+fn rest(reading: Duration, uploading: bool) -> Duration {
+    let least = if uploading { UPLOAD_POLL } else { POLL };
+    least.max(reading.min(Duration::from_secs(2)) * REST_FACTOR)
 }
 
 /// Follows every SIRAR window, and helps in the one in front.
@@ -253,6 +256,7 @@ fn watch(app: AppHandle, shared: Shared) {
             seen.clear();
         }
         let mut reading_time = Duration::ZERO;
+        let mut uploading = false;
         let windows = if watching { sirar::windows() } else { Vec::new() };
         let front = sirar::front();
         last_front = front.or(last_front);
@@ -334,10 +338,12 @@ fn watch(app: AppHandle, shared: Shared) {
                 let action = if screen == screen::Screen::Login || logging_in || !active || dialog {
                     None
                 } else {
-                    inner
-                        .operations
-                        .get_mut(&window)
-                        .and_then(|op| assist::next(&page.nodes, selected.as_deref(), op, &inner.board.cars))
+                    inner.operations.get_mut(&window).and_then(|op| {
+                        op.now = now_ms();
+                        let action = assist::next(&page.nodes, selected.as_deref(), op, &inner.board.cars);
+                        uploading |= photos && op.uploading().is_some();
+                        action
+                    })
                 };
                 if photos {
                     let reason = if dialog {
@@ -402,7 +408,7 @@ fn watch(app: AppHandle, shared: Shared) {
                 let _ = app.emit("state", inner.view());
             }
         }
-        thread::sleep(rest(reading_time));
+        thread::sleep(rest(reading_time, uploading));
     }
 }
 
@@ -976,6 +982,7 @@ mod tests {
     #[test]
     fn rests_longer_only_when_reading_is_slow() {
         let ms = Duration::from_millis;
-        assert_eq!([0, 20, 100, 300, 9000].map(|t| rest(ms(t))), [500, 500, 500, 1500, 10_000].map(ms));
+        assert_eq!([0, 20, 100, 300, 9000].map(|t| rest(ms(t), false)), [500, 500, 500, 1500, 10_000].map(ms));
+        assert_eq!([0, 20, 100].map(|t| rest(ms(t), true)), [60, 100, 500].map(ms));
     }
 }

@@ -356,7 +356,7 @@ mod platform {
             if started.elapsed() > limit {
                 return None;
             }
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(Duration::from_millis(30));
         }
     }
 
@@ -448,7 +448,8 @@ mod platform {
                     );
                 }
             }
-            std::thread::sleep(Duration::from_millis(200));
+            // Longer only if the dialog was not ready the first time.
+            std::thread::sleep(Duration::from_millis(if time == 0 { 40 } else { 200 }));
             if shown() == wanted {
                 match unsafe { GetDlgItem(Some(dialog), DIALOG_OK) } {
                     Ok(button) if time % 2 == 0 => {
