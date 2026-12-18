@@ -9,6 +9,12 @@ const STATUS: Record<View["status"], { text: string; dot: string }> = {
   unreadable: { text: "Nu pot citi SIRAR. Adăugați mașinile manual.", dot: "bg-amber-500" },
 };
 
+const VERDICT = {
+  good: { word: "Bun", color: "text-slate-700" },
+  unsure: { word: "Verificați", color: "text-amber-800" },
+  bad: { word: "Respins", color: "text-red-700" },
+};
+
 const clock = (ms: number) => {
   const date = new Date(ms);
   const time = date.toLocaleTimeString("ro-RO", { hour: "2-digit", minute: "2-digit" });
@@ -177,6 +183,20 @@ export default function App() {
             >
               {view.note.text}
             </p>
+          )}
+
+          {view.checks.length > 0 && (
+            <section className="rounded border border-slate-200 bg-white px-2 py-1.5 text-xs">
+              <h2 className="font-semibold">Limite RNTR 1</h2>
+              <ul className="mt-0.5 space-y-0.5">
+                {view.checks.map((check) => (
+                  <li key={check.text} className={`flex gap-1.5 ${VERDICT[check.verdict].color}`}>
+                    <span className="w-14 shrink-0 font-semibold">{VERDICT[check.verdict].word}</span>
+                    {check.text}
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
 
           <form

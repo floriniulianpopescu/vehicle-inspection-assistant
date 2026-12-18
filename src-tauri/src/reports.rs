@@ -30,6 +30,9 @@ pub struct Report {
     /// Service and parking brake: coefficient and the printed minimum.
     pub service: Option<(String, Option<f64>)>,
     pub parking: Option<(String, Option<f64>)>,
+    /// The worst difference between the wheels of an axle, in %, for each brake.
+    pub service_imbalance: Option<f64>,
+    pub parking_imbalance: Option<f64>,
     pub fuel: String,
     /// At idle and at high idle.
     pub co: Option<[String; 2]>,
@@ -48,7 +51,7 @@ pub fn parse(words: &[Word]) -> Option<Report> {
     } else {
         return None;
     };
-    let first = |label: &str| rows(words, label).into_iter().next().unwrap_or_default();
+    let first = |label: &str| rows(words, label).into_iter().next().map(|(_, row)| row).unwrap_or_default();
     let mut report = Report {
         kind,
         plate: None,
@@ -57,6 +60,8 @@ pub fn parse(words: &[Word]) -> Option<Report> {
         passed: None,
         service: None,
         parking: None,
+        service_imbalance: None,
+        parking_imbalance: None,
         fuel: String::new(),
         co: None,
         lambda: None,
@@ -78,9 +83,11 @@ pub fn parse(words: &[Word]) -> Option<Report> {
     };
     if kind == Kind::Brakes {
         // The service brake is printed above the parking brake.
-        if let [service, parking] = &rows(words, "coeficientdefranare")[..] {
+        if let [(service_end, service), (parking_end, parking)] = &rows(words, "coeficientdefranare")[..] {
             report.service = coefficient(service);
             report.parking = coefficient(parking);
+            report.service_imbalance = imbalance(words, f64::MIN, *service_end);
+            report.parking_imbalance = imbalance(words, *service_end, *parking_end);
         }
     } else {
         report.fuel = first("tipcombustibil").first().map(|s| squash(s)).unwrap_or_default();
@@ -129,8 +136,9 @@ fn pair(row: &[String]) -> Option<[String; 2]> {
     Some([numbers.next()?, numbers.next()?])
 }
 
-/// For every place the label appears, from top to bottom, the words to the right of it.
-fn rows(words: &[Word], label: &str) -> Vec<Vec<String>> {
+/// For every place the label appears, from top to bottom, its height on the page and the
+/// words to the right of it.
+fn rows(words: &[Word], label: &str) -> Vec<(f64, Vec<String>)> {
     let mut found = Vec::new();
     for start in words {
         let (mut word, mut text) = (start, squash(&start.text));
@@ -151,7 +159,37 @@ fn rows(words: &[Word], label: &str) -> Vec<Vec<String>> {
         found.push((start.y, row));
     }
     found.sort_by(|a, b| a.0.total_cmp(&b.0));
-    found.into_iter().map(|(_, row)| row).collect()
+    found
+}
+
+/// The worst axle between two heights of the page. Calculated from the forces, because a
+/// lone digit in the last column is easily missed.
+fn imbalance(words: &[Word], from: f64, to: f64) -> Option<f64> {
+    let value = |w: &Word| number(&w.text).and_then(|n| n.parse::<f64>().ok());
+    let mut worst: Option<f64> = None;
+    for start in words.iter().filter(|w| w.y > from && w.y < to && value(w).is_some()) {
+        if words.iter().any(|w| value(w).is_some() && right_of(words, w).is_some_and(|r| std::ptr::eq(r, start))) {
+            continue;
+        }
+        let mut row = vec![value(start)?];
+        let mut word = start;
+        while let Some(next) = right_of(words, word)
+            && let Some(number) = value(next)
+        {
+            row.push(number);
+            word = next;
+        }
+        // [axle] weight, left, right, [imbalance]
+        if row.len() >= 4 && row[0] < 10. {
+            row.remove(0);
+        }
+        if let [_, left, right, ..] = row[..] {
+            let (low, high) = (left.min(right), left.max(right));
+            let difference = if high > 0. { (high - low) / high * 100. } else { 100. };
+            worst = Some(worst.unwrap_or(0.).max(difference));
+        }
+    }
+    worst
 }
 
 /// The next word on the same line. Going word by word follows a tilted page.
@@ -176,7 +214,17 @@ pub mod tests {
             (397., 13., 560., 67., "Stand"),
             (570., 15., 660., 67., "frana"),
             (690., 16., 823., 67., "SFR1"),
+            (53., 208., 70., 230., "1"),
             (110., 206., 146., 233., "751"),
+            (210., 209., 252., 236., "273"),
+            (312., 211., 355., 238., "236"),
+            (418., 214., 450., 240., "14"),
+            (108., 230., 148., 259., "770"),
+            (211., 234., 252., 260., "226"),
+            (313., 234., 352., 263., "198"),
+            (107., 485., 147., 508., "770"),
+            (209., 484., 251., 511., "264"),
+            (309., 485., 355., 515., "245"),
             (53., 274., 150., 304., "Coeficient"),
             (155., 275., 175., 304., "de"),
             (180., 275., 235., 304., "franare"),
@@ -233,6 +281,8 @@ pub mod tests {
         assert_eq!((r.kind, r.plate.as_deref(), r.km, r.passed), (Kind::Brakes, Some("B123ABC"), Some(56104), Some(true)));
         assert_eq!(r.service, Some(("62.5".into(), Some(50.0))));
         assert_eq!(r.parking, Some(("34.1".into(), Some(16.0))));
+        assert_eq!(r.service_imbalance.map(f64::round), Some(14.));
+        assert_eq!(r.parking_imbalance.map(f64::round), Some(7.));
         assert_eq!(parse(&brakes("B123ABC", "56104", "Respins")).unwrap().passed, Some(false));
         // An unreadable result is not a pass.
         assert_eq!(parse(&brakes("B123ABC", "56104", "Adm1s")).unwrap().passed, None);

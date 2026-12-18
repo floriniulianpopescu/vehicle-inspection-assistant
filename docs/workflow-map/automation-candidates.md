@@ -26,4 +26,4 @@ Risk classes:
 | A-11 | After "ITP salvat": read the transaction code and rename/archive the car's folder (no clipboard tricks) | ITP salvat | yes (`7.paste`, `CT`) | ~10 s / car | green | `[recording]` `[ahk]` | candidate |
 | A-12 | **Later, owner asked to be reminded:** read Serie CIV + Număr identificare from a JPG sent by an external service and fill in the Identificare search | Identificare search | no | ? | amber | `[verbal]` 2026-12-18 | later, after the F02 flow works |
 | A-13 | Print Raport ITP and Certificat ITP without clicks | Raport ITP, Certificat ITP | yes (`8.Printare Certificat`) | ? | amber | `[verbal]` 2026-12-18 | requested → Q-040 |
-| A-14 | Compare the filled-in values with a list of official limits and show a tip before the inspector goes on | ITP pas 2/5 | no | — | green | `[verbal]` 2026-12-18 | later; the owner will provide the list |
+| A-14 | Compare the filled-in values with a list of official limits and show a tip before the inspector goes on | ITP pas 2/5 | no | — | green | `[verbal]` 2026-12-18 | built 2026-12-18 from RNTR 1, annexes 11 and 13 (`limits.rs`); not yet tested on a station |

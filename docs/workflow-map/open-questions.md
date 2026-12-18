@@ -61,4 +61,7 @@ Status: **open**, **answered** (with source and date), **dropped**.
 - **Q-042** answered 2026-12-18 — the files: `CODE (1).jpg`, `CODE (2).jpg`… `[verbal]`. Original question: After the ITP: rename the files, the folder, or both, and to what exactly?
 - **Q-043** open — Does the login built on 2026-12-18 work on the real SIRAR? Everything else uses the same technique (links Q-022).
 - **Q-044** open — Samples still needed: diesel (opacimeter) and GPL reports. Diesel values are not filled in until then.
-- **Q-045** open — Should the emissions result also be set to "Rezultatele sunt conforme"? Only the brakes were asked for.
+- **Q-045** answered 2026-12-18 — yes `[verbal]`, under the same conditions as the brakes. Original question: Should the emissions result also be set to "Rezultatele sunt conforme"? Only the brakes were asked for.
+- **Q-046** open — The brake tester prints "Min. 50%" `[screenshot]` — high, but RNTR 1 annex 11 asks for 58% for M1 first registered from 2012-01-01. Do the inspectors set the tester per vehicle? The assistant uses the RNTR 1 value.
+- **Q-047** open — Where does SIRAR show the category, the date of first registration and the Euro class, and under which labels? Until seen in a probe report, the strictest limit applies.
+- **Q-048** open — The RNTR 1 file used is the consolidated version with OMTI 1127/2023 (file dated 2023-05-31). Is there a newer amendment?

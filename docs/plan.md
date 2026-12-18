@@ -22,9 +22,8 @@ Development happens on Linux (Mint); the target is Windows station PCs.
    - It **never advances or saves**: no "Pasul următor", no "Salvează…", no final button.
      The inspector checks that the typed values match reality, then moves on.
    - It never sets verdicts (Rezultat, deficiencies), with one exception the owner asked for on
-     2026-12-18: "Rezultatele sunt conforme" for the brakes, only when the brake report says
-     "Admis" and both coefficients reach the printed minimum. Planned: compare with a list of
-     official limits from the owner and show a tip (A-14).
+     2026-12-18: "Rezultatele sunt conforme" for brakes and emissions, only when the report says
+     "Admis", its values meet the RNTR 1 limits, and SIRAR holds the same values (A-14).
    - Odometer: the inspector types "Indicație odometru" and the assistant copies it to
      "Confirmare indicație odometru". Decided 2026-12-18, Q-035; replaces Q-024.
    - Login (asked for by the owner on 2026-12-18): on the inspector's key press the assistant

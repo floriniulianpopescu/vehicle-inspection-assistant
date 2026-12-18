@@ -16,9 +16,11 @@ evidence rules (source tag + confidence on every claim, unknowns go to
   the owner on 2026-12-18). - It fills in and presses things only in the active SIRAR window. The only SIRAR buttons it may
   press are the ones in `sirar.rs` (`pressable`): login, "Selectează", "Tipărește raport ITP",
   the print buttons and "Încarcă".
-- Verdicts: only "Rezultatele sunt conforme" for the brakes, because the owner asked for it on
-  2026-12-18, and only when the brake report itself says "Admis" and both coefficients are at
-  or above the printed minimum. Never set Rezultat, deficiencies or any other verdict.
+- Verdicts: only "Rezultatele sunt conforme" for brakes and emissions, because the owner asked
+  for it on 2026-12-18, and only when the report says "Admis", its values meet the official
+  limits (`limits.rs`, from RNTR 1 annexes 11 and 13; if the vehicle's data is not known, the
+  strictest limit that could apply) and SIRAR holds the same values. Never set Rezultat,
+  deficiencies or any other verdict.
 - Odometer: the inspector types "Indicație odometru"; the assistant copies it to
   "Confirmare indicație odometru" (owner, 2026-12-18; replaces the 2026-12-17 decision).
 - Never commit real reports, plates or VINs; tests use made-up ones.

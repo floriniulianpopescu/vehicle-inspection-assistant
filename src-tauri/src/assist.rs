@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use crate::board::Car;
 use crate::folders::{self, CarFolder, Slot};
+use crate::limits::{self, Check, Facts, Verdict};
 use crate::login::only_button;
 use crate::reports::{Kind, Report};
 use crate::screen::{Node, clean, labelled_boxes, normalize};
@@ -24,7 +25,8 @@ pub enum Action {
     Write { index: usize, text: String },
     Press { index: usize, then: Then },
     Open { index: usize },
-    Choose { index: usize },
+    /// An answer in a list; `what` names the section for the inspector.
+    Choose { index: usize, what: &'static str },
     Screenshot(PathBuf),
     Rename { folder: PathBuf, code: String },
     Tell(String),
@@ -50,6 +52,9 @@ pub struct Operation {
     pub itp_saved: bool,
     pub km: Option<u32>,
     pub folder: Option<CarFolder>,
+    pub facts: Facts,
+    /// How many times the answer was on the page before its list was opened.
+    conform_seen: usize,
     copied_km: Option<String>,
     last_vin_box: String,
     tried: HashSet<String>,
@@ -178,9 +183,14 @@ fn odometer(nodes: &[Node], boxes: &[(usize, String)], op: &mut Operation) -> Op
     None
 }
 
-fn measurements(nodes: &[Node], names: &[String], boxes: &[(usize, String)], op: &mut Operation) -> Option<Action> {
+/// The two brake boxes, which only the measurements page has.
+fn brake_boxes(boxes: &[(usize, String)]) -> Option<(usize, usize)> {
     let find = |word: &str| boxes.iter().find(|(_, l)| l.contains("fran") && l.contains(word)).map(|b| b.0);
-    let (service, parking) = (find("serviciu")?, find("stationare")?);
+    Some((find("serviciu")?, find("stationare")?))
+}
+
+fn measurements(nodes: &[Node], names: &[String], boxes: &[(usize, String)], op: &mut Operation) -> Option<Action> {
+    brake_boxes(boxes)?;
     let Some(folder) = op.folder.clone() else {
         return (op.km.is_some() && op.once("no reports")).then(|| {
             Action::Tell("Nu am găsit (încă) un singur dosar cu acest kilometraj. Verificați dosarul de poze.".into())
@@ -194,90 +204,276 @@ fn measurements(nodes: &[Node], names: &[String], boxes: &[(usize, String)], op:
             return Some(Action::Write { index: *index, text });
         }
     }
-
-    // "Rezultatele sunt conforme" for the brakes, only if the report itself says so.
-    let Some((_, report)) = folder.report(|r| r.kind == Kind::Brakes) else {
-        return op.once("no brakes").then(|| Action::Tell("Nu găsesc raportul de frâne în dosar.".into()));
-    };
-    let typed = [service, parking].map(|i| nodes[i].value.trim().replace(',', "."));
-    if typed.iter().any(String::is_empty) {
-        return None;
-    }
-    if !brakes_pass(report, &typed) {
-        return op.once("brakes not passed").then(|| {
-            Action::Tell("Raportul de frâne nu confirmă rezultatul. Alegeți conformitatea dvs.".into())
-        });
-    }
-    let from = service.max(parking);
-    let brakes_end = boxes.iter().map(|b| b.0).find(|i| *i > from).unwrap_or(nodes.len());
-    let combo = (from..brakes_end).find(|i| nodes[*i].control_type == COMBO_BOX)?;
-    let chosen = normalize(&nodes[combo].value);
-    let empty = chosen.is_empty() || ["selecta", "alege"].iter().any(|w| chosen.contains(w));
-    if !empty || op.did("conform") {
-        return None;
-    }
-    let options = |range: std::ops::Range<usize>| -> Vec<usize> { range.filter(|i| *i != combo && names[*i] == CONFORM).collect() };
-    let next_combo = (combo + 1..nodes.len()).find(|i| nodes[*i].control_type == COMBO_BOX).unwrap_or(nodes.len());
-    // The options are inside the box, or in a list that opens at the end of the page.
-    let inside = options(combo + 1..next_combo);
-    let found = if inside.is_empty() && op.did("open conform") { options(0..nodes.len()) } else { inside };
-    match found[..] {
-        [] => op.once("open conform").then_some(Action::Open { index: combo }),
-        // A list item and the text inside it count once.
-        [index, ..] if found.iter().all(|i| *i == index || nodes[*i].depth > nodes[index].depth) => {
-            op.once("conform").then_some(Action::Choose { index })
+    for what in [Section::Brakes, Section::Emissions] {
+        let Some((last, outcome)) = outcome(what, nodes, boxes, &folder, &op.facts) else { continue };
+        let action = match outcome {
+            Ok(()) => conform(nodes, names, boxes, last, what, op),
+            Err(reason) => op.once(&format!("not conform {what:?}")).then(|| {
+                Action::Tell(format!("{}: alegeți conformitatea dvs. {reason}", what.name()))
+            }),
+        };
+        if action.is_some() {
+            return action;
         }
-        _ => op.once("conform").then(|| Action::Tell("Alegeți conformitatea frânelor dvs.".into())),
+    }
+    None
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Section {
+    Brakes,
+    Emissions,
+}
+
+impl Section {
+    fn name(self) -> &'static str {
+        match self {
+            Section::Brakes => "Frâne",
+            Section::Emissions => "Emisii",
+        }
     }
 }
 
-fn brakes_pass(report: &Report, typed: &[String; 2]) -> bool {
-    let ok = |value: &Option<(String, Option<f64>)>, typed: &String| {
-        value.as_ref().is_some_and(|(value, minimum)| {
-            value == typed
-                && minimum.is_some_and(|min| value.parse::<f64>().is_ok_and(|v| v >= min))
+/// Whether "Rezultatele sunt conforme" may be chosen for a section: the report says Admis,
+/// its values meet the official limits, and SIRAR holds exactly those values. Comes with
+/// the section's last box. None while a box is still empty, or the section is not there.
+fn outcome(
+    what: Section,
+    nodes: &[Node],
+    boxes: &[(usize, String)],
+    folder: &CarFolder,
+    facts: &Facts,
+) -> Option<(usize, Result<(), String>)> {
+    let ours: Vec<&(usize, String)> = boxes
+        .iter()
+        .filter(|(_, label)| match what {
+            Section::Brakes => label.contains("fran") && (label.contains("serviciu") || label.contains("stationare")),
+            Section::Emissions => symbol(label).is_some(),
         })
+        .collect();
+    let last = ours.last()?.0;
+    if ours.iter().any(|(i, _)| nodes[*i].value.trim().is_empty()) {
+        return None;
+    }
+    let decide = || -> Result<(), String> {
+        let checks = match what {
+            Section::Brakes => {
+                let (_, report) = folder.report(|r| r.kind == Kind::Brakes).ok_or("Nu găsesc raportul de frâne.")?;
+                brake_report(report, facts)?
+            }
+            Section::Emissions => {
+                if ours.iter().any(|(_, label)| symbol(label) == Some("opacitate")) {
+                    return Err("Rapoartele diesel nu se citesc încă.".into());
+                }
+                let mut checks = Vec::new();
+                for alternative in [false, true] {
+                    let fits = |r: &Report| r.kind == Kind::Gas && folders::alternative(&r.fuel) == alternative;
+                    let asked = ours.iter().any(|(_, label)| folders::alternative(label) == alternative);
+                    match folder.report(fits) {
+                        Some((_, report)) => checks.extend(gas_report(report, facts)?),
+                        None if asked => return Err("Nu găsesc raportul de emisii.".into()),
+                        None => {}
+                    }
+                }
+                checks
+            }
+        };
+        if let Some(check) = checks.iter().find(|c| c.verdict != Verdict::Good) {
+            return Err(format!("{}.", check.text));
+        }
+        let same = |(i, label): &&(usize, String)| {
+            value_for(label, boxes, folder).is_some_and(|v| v == nodes[*i].value.trim().replace(',', "."))
+        };
+        if !ours.iter().all(same) {
+            return Err("Valorile din SIRAR diferă de raport.".into());
+        }
+        Ok(())
     };
-    report.passed == Some(true) && ok(&report.service, &typed[0]) && ok(&report.parking, &typed[1])
+    Some((last, decide()))
+}
+
+const NOT_PASSED: &str = "Raportul nu arată „Admis”.";
+const UNREADABLE: &str = "Nu am putut citi tot raportul.";
+
+fn brake_report(report: &Report, facts: &Facts) -> Result<Vec<Check>, String> {
+    if report.passed != Some(true) {
+        return Err(NOT_PASSED.into());
+    }
+    let read = || {
+        let coefficient = |value: &Option<(String, Option<f64>)>| {
+            let (value, minimum) = value.as_ref()?;
+            Some((value.parse::<f64>().ok()?, (*minimum)?))
+        };
+        let (service, printed) = coefficient(&report.service)?;
+        let (parking, printed_parking) = coefficient(&report.parking)?;
+        if service < printed || parking < printed_parking {
+            return None;
+        }
+        let mut checks = vec![facts.service(service), facts.parking(parking)];
+        checks.extend(facts.imbalance(SERVICE_IMBALANCE, report.service_imbalance?));
+        checks.extend(facts.imbalance(PARKING_IMBALANCE, report.parking_imbalance?));
+        Some(checks)
+    };
+    read().ok_or(UNREADABLE.into())
+}
+
+const SERVICE_IMBALANCE: &str = "frână de serviciu";
+const PARKING_IMBALANCE: &str = "frână de staționare";
+
+fn gas_report(report: &Report, facts: &Facts) -> Result<Vec<Check>, String> {
+    if report.passed != Some(true) {
+        return Err(NOT_PASSED.into());
+    }
+    let read = || {
+        let [idle, high] = report.co.as_ref()?;
+        let [_, lambda] = report.lambda.as_ref()?;
+        let mut checks = vec![
+            facts.co(idle.parse().ok()?, false),
+            facts.co(high.parse().ok()?, true),
+            limits::lambda(lambda.parse().ok()?),
+        ];
+        // HC is checked on petrol only.
+        if !folders::alternative(&report.fuel) {
+            checks.push(limits::hc(report.hc.as_ref()?[1].parse().ok()?));
+        }
+        Some(checks)
+    };
+    read().ok_or(UNREADABLE.into())
+}
+
+/// Chooses "Rezultatele sunt conforme" in the choice box that follows the section.
+fn conform(
+    nodes: &[Node],
+    names: &[String],
+    boxes: &[(usize, String)],
+    last: usize,
+    what: Section,
+    op: &mut Operation,
+) -> Option<Action> {
+    let (opened, chose) = (format!("open {what:?}"), format!("chose {what:?}"));
+    if op.did(&chose) {
+        return None;
+    }
+    let is_choice = |i: &usize| nodes[*i].control_type == COMBO_BOX;
+    let end = boxes.iter().map(|b| b.0).find(|i| *i > last).unwrap_or(nodes.len());
+    let combo = (last..end).find(is_choice)?;
+    let inside = combo + 1
+        ..(combo + 1..nodes.len()).find(|i| nodes[*i].depth <= nodes[combo].depth).unwrap_or(nodes.len());
+    let matching = |range: std::ops::Range<usize>| -> Vec<usize> { range.filter(|i| names[*i] == CONFORM).collect() };
+
+    // Never replaces a choice. It may be shown as the value, the name or a text inside;
+    // a list with all its options inside holds both answers.
+    let shown = normalize(&nodes[combo].value);
+    let answers = [CONFORM, "rezultatele nu sunt conforme"].map(|a| names[inside.clone()].iter().any(|n| n == a));
+    let chosen = !(shown.is_empty() || ["selecta", "alege"].iter().any(|w| shown.contains(w)))
+        || names[combo].contains("sunt conforme")
+        || answers[0] != answers[1];
+    if chosen && !op.did(&opened) {
+        return None;
+    }
+    let mut found = matching(inside);
+    if found.is_empty() && op.did(&opened) {
+        // The list opened elsewhere on the page. What was there before is not part of it,
+        // such as the answer already shown for the brakes.
+        found = matching(0..nodes.len()).split_off(op.conform_seen.min(matching(0..nodes.len()).len()));
+    }
+    match found[..] {
+        [] => op.once(&opened).then(|| {
+            op.conform_seen = matching(0..nodes.len()).len();
+            Action::Open { index: combo }
+        }),
+        // A list item and the text inside it count once.
+        [index, ..] if found.iter().all(|i| *i == index || nodes[*i].depth > nodes[index].depth) => {
+            op.once(&chose).then(|| Action::Choose { index, what: what.name() })
+        }
+        _ => op.once(&chose).then(|| Action::Tell(format!("{}: alegeți conformitatea dvs.", what.name()))),
+    }
+}
+
+/// Compares what is in the boxes now with the official limits, for the inspector to see.
+pub fn checks(nodes: &[Node], op: &Operation) -> Vec<Check> {
+    let boxes = labelled_boxes(nodes);
+    let Some((service, parking)) = brake_boxes(&boxes) else { return Vec::new() };
+    let value = |i: usize| nodes[i].value.trim().replace(',', ".").parse::<f64>().ok();
+    let mut found = Vec::new();
+    found.extend(value(service).map(|v| op.facts.service(v)));
+    found.extend(value(parking).map(|v| op.facts.parking(v)));
+    if let Some((_, report)) = op.folder.as_ref().and_then(|f| f.report(|r| r.kind == Kind::Brakes)) {
+        found.extend(report.service_imbalance.and_then(|v| op.facts.imbalance(SERVICE_IMBALANCE, v)));
+        found.extend(report.parking_imbalance.and_then(|v| op.facts.imbalance(PARKING_IMBALANCE, v)));
+    }
+    for (i, label) in &boxes {
+        let (Some(symbol), Some(v)) = (symbol(label), value(*i)) else { continue };
+        let speed = speed(label, &boxes);
+        found.extend(match (symbol, speed) {
+            ("opacitate", _) => Some(op.facts.opacity(v)),
+            ("co", Some(speed)) => Some(op.facts.co(v, speed == Speed::High)),
+            ("lambda", Some(Speed::High)) => Some(limits::lambda(v)),
+            ("hc", Some(Speed::High)) if !folders::alternative(label) => Some(limits::hc(v)),
+            _ => None,
+        });
+    }
+    found
 }
 
 /// The value a box on the measurements page asks for, if its label says so clearly.
 fn value_for(label: &str, boxes: &[(usize, String)], folder: &CarFolder) -> Option<String> {
-    let has = |word: &str| label.contains(word);
-    if has("fran") {
+    if label.contains("fran") {
         let (_, report) = folder.report(|r| r.kind == Kind::Brakes)?;
-        let value = if has("serviciu") {
+        let value = if label.contains("serviciu") {
             &report.service
-        } else if has("stationare") {
+        } else if label.contains("stationare") {
             &report.parking
         } else {
             return None;
         };
         return value.as_ref().map(|(v, _)| v.clone());
     }
-    let symbol = |label: &str| {
-        let words: Vec<&str> = label.split(|c: char| !c.is_alphanumeric()).collect();
-        ["lambda", "hc", "co"].into_iter().find(|s| words.contains(s))
-    };
-    let which = symbol(label)?;
+    let symbol = symbol(label)?;
     let alternative = folders::alternative(label);
     let (_, report) = folder.report(|r| r.kind == Kind::Gas && folders::alternative(&r.fuel) == alternative)?;
-    let values = match which {
+    let values = match symbol {
         "co" => &report.co,
         "hc" => &report.hc,
-        _ => &report.lambda,
+        "lambda" => &report.lambda,
+        _ => return None,
     };
     let [idle, high] = values.as_ref()?;
-    if ["accelerat", "ridicat"].iter().any(|w| has(w)) {
-        return Some(high.clone());
+    Some(if speed(label, boxes)? == Speed::High { high.clone() } else { idle.clone() })
+}
+
+/// Which emission a label is about.
+fn symbol(label: &str) -> Option<&'static str> {
+    if label.contains("fran") {
+        return None;
     }
-    if ["gol", "ralanti"].iter().any(|w| has(w)) {
-        return Some(idle.clone());
+    if label.contains("opacitate") {
+        return Some("opacitate");
+    }
+    let words: Vec<&str> = label.split(|c: char| !c.is_alphanumeric()).collect();
+    ["lambda", "hc", "co"].into_iter().find(|s| words.contains(s))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Speed {
+    Idle,
+    High,
+}
+
+/// At which engine speed a gas value was measured.
+fn speed(label: &str, boxes: &[(usize, String)]) -> Option<Speed> {
+    let has = |words: &[&str]| words.iter().any(|w| label.contains(w));
+    if has(&["accelerat", "ridicat"]) {
+        return Some(Speed::High);
+    }
+    if has(&["gol", "ralanti"]) {
+        return Some(Speed::Idle);
     }
     // CO is asked for at both speeds, so without one in the label it is not clear.
-    // Lambda and HC count at high idle, the ones printed in bold on the report.
-    let alone = boxes.iter().filter(|(_, l)| symbol(l) == Some(which) && folders::alternative(l) == alternative).count() == 1;
-    (which != "co" && alone).then(|| high.clone())
+    // Lambda and HC count at high idle (RNTR 1, annex 13).
+    let alike = |other: &str| symbol(other) == symbol(label) && folders::alternative(other) == folders::alternative(label);
+    let alone = boxes.iter().filter(|(_, l)| alike(l)).count() == 1;
+    (symbol(label) != Some("co") && alone).then_some(Speed::High)
 }
 
 fn uploads(nodes: &[Node], names: &[String], op: &mut Operation) -> Option<Action> {
@@ -395,47 +591,116 @@ mod tests {
         assert_eq!(next(&page("56106", "77", false), None, &mut op, &[]), None);
     }
 
-    fn step2(values: [&str; 5], conform: &str) -> Vec<Node> {
-        let mut combo = at(COMBO_BOX, "Conformitate");
-        combo.value = conform.into();
+    fn step2(values: [&str; 6], brakes: &str, emissions: &str) -> Vec<Node> {
+        let combo = |chosen: &str| Node { value: chosen.into(), ..at(COMBO_BOX, "Conformitate") };
         vec![
             edit("Coeficient frână de serviciu", values[0]),
             edit("Coeficient frână de staționare", values[1]),
-            combo,
+            combo(brakes),
             edit("CO la mers în gol (%)", values[2]),
             edit("CO la mers în gol accelerat (%)", values[3]),
             edit("Lambda", values[4]),
-            edit("HC", "5"),
-            at(COMBO_BOX, "Conformitate"),
+            edit("HC", values[5]),
+            combo(emissions),
         ]
     }
+    const FULL: [&str; 6] = ["62.5", "34.1", "0.02", "0.01", "1.014", "3"];
+    const YES: &str = "Rezultatele sunt conforme";
+    const NO: &str = "Rezultatele nu sunt conforme";
 
-    #[test]
-    fn fills_in_measurements_then_the_brake_result() {
-        let mut op = Operation { folder: Some(folder("Admis")), ..Default::default() };
-        let mut values = [""; 5];
-        for (i, (index, text)) in [(0, "62.5"), (1, "34.1"), (3, "0.02"), (4, "0.01"), (5, "1.014")].into_iter().enumerate() {
-            assert_eq!(next(&step2(values, ""), None, &mut op, &[]), write(index, text));
-            values[i] = text;
-        }
-        assert_eq!(next(&step2(values, ""), None, &mut op, &[]), Some(Action::Open { index: 2 }));
-        let mut open = step2(values, "");
-        open.extend([at(50007, "Rezultatele sunt conforme"), at(50007, "Rezultatele nu sunt conforme")]);
-        assert_eq!(next(&open, None, &mut op, &[]), Some(Action::Choose { index: 8 }));
-        assert_eq!(next(&open, None, &mut op, &[]), None);
+    fn choose(index: usize, what: &'static str) -> Option<Action> {
+        Some(Action::Choose { index, what })
+    }
+    fn complete() -> CarFolder {
+        let mut folder = folder("Admis");
+        folder.reports[1].1.hc = Some(["5".into(), "3".into()]);
+        folder
+    }
+    fn ready() -> Operation {
+        Operation { folder: Some(complete()), ..Default::default() }
     }
 
     #[test]
-    fn never_chooses_conform_without_a_pass() {
-        let full = ["62.5", "34.1", "0", "0", "1"];
-        for (result, values) in [("Respins", full), ("Adm1s", full), ("Admis", ["99", "34.1", "0", "0", "1"])] {
-            let mut op = Operation { folder: Some(folder(result)), ..Default::default() };
-            assert!(matches!(next(&step2(values, ""), None, &mut op, &[]), Some(Action::Tell(_))), "{result}");
-            assert_eq!(next(&step2(values, ""), None, &mut op, &[]), None);
+    fn fills_in_measurements_then_both_results() {
+        let mut op = ready();
+        let mut values = [""; 6];
+        for (i, (index, text)) in [0, 1, 3, 4, 5, 6].into_iter().zip(FULL).enumerate() {
+            assert_eq!(next(&step2(values, "", ""), None, &mut op, &[]), write(index, text));
+            values[i] = text;
         }
-        // Already chosen by the inspector.
+        assert_eq!(next(&step2(FULL, "", ""), None, &mut op, &[]), Some(Action::Open { index: 2 }));
+        let list = |brakes: &str, emissions: &str| {
+            let mut page = step2(FULL, brakes, emissions);
+            page.extend([at(50007, YES), at(50007, NO)]);
+            page
+        };
+        assert_eq!(next(&list("", ""), None, &mut op, &[]), choose(8, "Frâne"));
+        assert_eq!(next(&step2(FULL, YES, ""), None, &mut op, &[]), Some(Action::Open { index: 7 }));
+        assert_eq!(next(&list(YES, ""), None, &mut op, &[]), choose(8, "Emisii"));
+        assert_eq!(next(&step2(FULL, YES, YES), None, &mut op, &[]), None);
+    }
+
+    #[test]
+    fn the_answer_shown_for_the_brakes_is_not_an_option() {
+        // The brake box shows its answer as a text next to it.
+        let mut op = ready();
+        op.once("chose Brakes");
+        let mut page = step2(FULL, YES, "");
+        page.insert(3, at(50020, YES));
+        assert_eq!(next(&page, None, &mut op, &[]), Some(Action::Open { index: 8 }));
+        page.extend([at(50007, YES), at(50007, NO)]);
+        assert_eq!(next(&page, None, &mut op, &[]), choose(9, "Emisii"));
+    }
+
+    fn refused(op: &mut Operation, values: [&str; 6]) -> String {
+        let Some(Action::Tell(text)) = next(&step2(values, "", ""), None, op, &[]) else { panic!("not refused") };
+        text
+    }
+
+    #[test]
+    fn never_chooses_conform_below_the_official_limits() {
+        // Admis on the report, with its printed minimum of 50%, but 58% is needed.
+        let mut op = ready();
+        op.folder.as_mut().unwrap().reports[0].1.service = Some(("55".into(), Some(50.)));
+        op.facts = Facts { category: Some("M1".into()), registered: chrono::NaiveDate::from_ymd_opt(2015, 1, 1), euro: None };
+        let values = ["55", "34.1", "0.02", "0.01", "1.014", "3"];
+        assert!(refused(&mut op, values).contains("minim 58%"));
+        // The emissions are judged on their own.
+        assert_eq!(next(&step2(values, "", ""), None, &mut op, &[]), Some(Action::Open { index: 7 }));
+        op.facts.registered = chrono::NaiveDate::from_ymd_opt(2005, 1, 1);
+        assert_eq!(checks(&step2(values, "", ""), &op)[0].verdict, Verdict::Good);
+
+        let mut op = ready();
+        op.folder.as_mut().unwrap().reports[0].1.service_imbalance = Some(35.);
+        assert!(refused(&mut op, FULL).contains("maxim 30%"));
+
+        let mut op = ready();
+        op.once("chose Brakes");
+        op.folder.as_mut().unwrap().reports[1].1.lambda = Some(["1".into(), "1.05".into()]);
+        assert!(refused(&mut op, ["62.5", "34.1", "0.02", "0.01", "1.05", "3"]).contains("Lambda"));
+    }
+
+    #[test]
+    fn never_chooses_conform_without_a_clear_pass() {
+        for (result, values) in [("Respins", FULL), ("Adm1s", FULL), ("Admis", ["99", "34.1", "0.02", "0.01", "1.014", "3"])] {
+            let mut op = ready();
+            op.folder.as_mut().unwrap().reports[0].1 = reports::parse(&brakes("B01ABC", "1", result)).unwrap();
+            assert!(refused(&mut op, values).starts_with("Frâne"), "{result}");
+        }
+        // HC missing from the report: filled in by the inspector, who then also decides.
         let mut op = Operation { folder: Some(folder("Admis")), ..Default::default() };
-        assert_eq!(next(&step2(full, "Rezultatele nu sunt conforme"), None, &mut op, &[]), None);
+        op.once("chose Brakes");
+        assert!(refused(&mut op, FULL).contains(UNREADABLE));
+        // Already chosen by the inspector.
+        assert_eq!(next(&step2(FULL, NO, NO), None, &mut ready(), &[]), None);
+    }
+
+    #[test]
+    fn shows_checks_only_for_what_is_filled_in() {
+        let op = Operation::default();
+        assert!(checks(&step2([""; 6], "", ""), &op).is_empty());
+        assert_eq!(checks(&step2(["62,5", "", "", "", "", "150"], "", ""), &op).iter().map(|c| c.verdict).collect::<Vec<_>>(), [Verdict::Good, Verdict::Bad]);
+        assert!(checks(&[edit("Indicație odometru", "5")], &op).is_empty());
     }
 
     #[test]

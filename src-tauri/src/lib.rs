@@ -1,6 +1,7 @@
 mod assist;
 mod board;
 mod folders;
+mod limits;
 mod login;
 mod ocr;
 mod probe;
@@ -21,6 +22,7 @@ use assist::{Action, Operation, Then};
 use board::{Board, WAIT_MS};
 use chrono::{Local, NaiveDate, TimeZone};
 use folders::Library;
+use limits::Check;
 use login::{Certificate, Picked, Progress, Step};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -74,6 +76,8 @@ struct Inner {
     photos: Photos,
     /// The last thing the assistant did or could not do.
     note: Option<Note>,
+    /// The measurements on screen, against the official limits.
+    checks: Vec<Check>,
     /// Keys another program already holds.
     blocked_keys: Vec<String>,
     status: Status,
@@ -115,6 +119,7 @@ struct View {
     photos_root: Option<String>,
     photos: Photos,
     note: Option<Note>,
+    checks: Vec<Check>,
     blocked_keys: Vec<String>,
     status: Status,
     watching: bool,
@@ -144,6 +149,7 @@ impl Inner {
             photos_root: self.settings.photos_root.as_ref().map(|p| p.to_string_lossy().into_owned()),
             photos: self.photos.clone(),
             note: self.note.clone(),
+            checks: self.checks.clone(),
             blocked_keys: self.blocked_keys.clone(),
             status: self.status,
             watching: self.watching,
@@ -254,6 +260,14 @@ fn watch(app: AppHandle, shared: Shared) {
                     }
                     let _ = app.emit("state", inner.view());
                 }
+                if let Some(operation) = inner.operations.get_mut(&window) {
+                    operation.facts.learn(&page.nodes);
+                    let checks = assist::checks(&page.nodes, operation);
+                    if in_front && inner.checks != checks {
+                        inner.checks = checks;
+                        let _ = app.emit("state", inner.view());
+                    }
+                }
                 let logging_in = inner.note.as_ref().is_some_and(|n| n.running);
                 // Still the active window? Nothing is done in any other.
                 if screen == screen::Screen::Login || logging_in || sirar::front() != Some(window) {
@@ -320,9 +334,9 @@ fn perform(reader: &Reader, window: WindowId, page: &Page, action: Action) -> Re
             reader.open(page, index)?;
             None
         }
-        Action::Choose { index } => {
+        Action::Choose { index, what } => {
             reader.pick(page, index)?;
-            Some("Frâne: am ales „Rezultatele sunt conforme”. Verificați înainte de a continua.".into())
+            Some(format!("{what}: am ales „Rezultatele sunt conforme”. Verificați înainte de a continua."))
         }
         Action::Screenshot(file) => {
             sirar::screenshot(window, &file)?;
@@ -671,6 +685,7 @@ pub fn run() {
         photos: Photos::default(),
         settings: load_file(&dir, "settings"),
         note: None,
+        checks: Vec::new(),
         blocked_keys: Vec::new(),
         status: Status::NotRunning,
         watching: true,

@@ -24,6 +24,7 @@ export type View = {
   cars: Car[];
   profiles: Profile[];
   note: { running: boolean; failed: boolean; text: string } | null;
+  checks: { text: string; verdict: "good" | "unsure" | "bad" }[];
   photosRoot: string | null;
   photos: { today: string | null; cars: number; problem: string | null };
   blockedKeys: string[];
