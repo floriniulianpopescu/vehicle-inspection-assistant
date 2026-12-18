@@ -222,10 +222,15 @@ mod platform {
                     // Most slots are below the visible part of the page.
                     let _ = item.ScrollIntoView();
                 }
-                element
+                let pressed = element
                     .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-                    .and_then(|button| button.Invoke())
-                    .map_err(|_| "Nu pot apăsa butonul din SIRAR. Apăsați-l dvs.".to_string())
+                    .and_then(|button| button.Invoke());
+                // With a file dialog opening, SIRAR may answer too late although the press
+                // worked. The dialog itself tells.
+                if name == UPLOAD {
+                    return Ok(());
+                }
+                pressed.map_err(|_| "Nu pot apăsa butonul din SIRAR. Apăsați-l dvs.".to_string())
             }
         }
 

@@ -75,6 +75,8 @@ pub struct Operation {
     upload_tries: HashMap<Slot, u32>,
     /// For how many looks in a row the photo page has shown a progress bar.
     busy: u32,
+    /// Why no picture is being sent right now, for the log.
+    pub held_up: &'static str,
     copied_km: Option<String>,
     last_vin_box: String,
     tried: HashSet<String>,
@@ -636,6 +638,13 @@ fn speed(label: &str, boxes: &[(usize, String)]) -> Option<Speed> {
 /// How long to wait for SIRAR to finish with a picture, in looks at least half a second apart.
 const UPLOAD_READS: u32 = 30;
 const UPLOAD_TRIES: u32 = 3;
+/// A progress bar may belong to something else, or stay on the page.
+const BUSY_READS: u32 = 4;
+
+/// Whether this is the photo page, with pictures still to be sent.
+pub fn has_empty_slots(nodes: &[Node]) -> bool {
+    nodes.iter().any(|n| n.control_type == BUTTON && normalize(&n.name) == UPLOAD)
+}
 
 /// One picture at a time. SIRAR removes "Încarcă" from a slot once it has the picture.
 fn uploads(nodes: &[Node], names: &[String], op: &mut Operation) -> Option<Action> {
@@ -643,6 +652,7 @@ fn uploads(nodes: &[Node], names: &[String], op: &mut Operation) -> Option<Actio
     if empty.is_empty() && !names.iter().any(|n| n.starts_with("capturi foto")) {
         return None;
     }
+    op.held_up = "";
     if let Some((slot, reads)) = op.uploading {
         if !empty.iter().any(|(s, ..)| *s == slot) {
             // Never again, so a picture the inspector deletes stays deleted.
@@ -650,6 +660,7 @@ fn uploads(nodes: &[Node], names: &[String], op: &mut Operation) -> Option<Actio
             op.uploading = None;
         } else if reads < UPLOAD_READS {
             op.uploading = Some((slot, reads + 1));
+            op.held_up = "SIRAR does not show the last picture yet";
             return None;
         } else {
             op.uploading = None;
@@ -659,10 +670,15 @@ fn uploads(nodes: &[Node], names: &[String], op: &mut Operation) -> Option<Actio
         return None;
     }
     op.busy = if nodes.iter().any(|n| n.control_type == PROGRESS_BAR) { op.busy + 1 } else { 0 };
-    if (1..UPLOAD_READS).contains(&op.busy) {
+    if (1..BUSY_READS).contains(&op.busy) {
+        op.held_up = "a progress bar is shown";
         return None;
     }
-    let Some(folder) = op.folder.clone() else { return op.tell_no_folder() };
+    let Some(folder) = op.folder.clone() else {
+        op.held_up = "the folder of the car is not known";
+        return op.tell_no_folder();
+    };
+    op.held_up = "no file for the empty slots";
     for (slot, button, title) in empty {
         if slot == Slot::Diagnosis || !nodes[button].enabled || op.did(&format!("uploaded {slot:?}")) {
             continue;
@@ -678,6 +694,7 @@ fn uploads(nodes: &[Node], names: &[String], op: &mut Operation) -> Option<Actio
         *tries += 1;
         if *tries <= UPLOAD_TRIES {
             op.uploading = Some((slot, 0));
+            op.held_up = "";
             return Some(Action::Press { index: button, then: Then::Upload(file) });
         }
         if op.once(&format!("gave up {slot:?}")) {
@@ -1149,7 +1166,80 @@ mod tests {
         let mut busy = page.clone();
         busy.push(at(PROGRESS_BAR, ""));
         let first = (0..100).find(|_| next(&busy, None, &mut op, &[]).is_some());
-        assert_eq!(first, Some(UPLOAD_READS as usize - 1));
+        assert_eq!(first, Some(BUSY_READS as usize - 1));
+    }
+
+    /// Plays SIRAR: each picture shows up some looks after it was sent, some clicks open no
+    /// dialog, the progress bar may never go away, and the inspector may add a photo too.
+    #[test]
+    fn uploads_everything_on_a_slow_or_difficult_page() {
+        let root = tempfile::tempdir().unwrap();
+        for file in ["ansamblu_vehicul.jpg", "stand_frane.jpg", "compartiment_motor.jpg", "odometru.jpg"] {
+            std::fs::write(root.path().join(file), "").unwrap();
+        }
+        let titles = [
+            ("ansamblu_vehicul.jpg", "ansamblu"),
+            ("stand_frane.jpg", "zona stand"),
+            ("compartiment_motor.jpg", "motor"),
+            ("odometru.jpg", "odometru"),
+            ("f.png", "listing frânare"),
+            ("g.png", "listing poluare"),
+        ];
+        for delay in [0, 1, 3, 10, 25] {
+            for bar in ["never", "while sending", "always"] {
+                for failing in [0, 2] {
+                    for by_hand in [None, Some("motor")] {
+                        let folder = CarFolder { path: root.path().into(), ..folder("Admis") };
+                        let mut op = Operation { folder: Some(folder), ..Default::default() };
+                        let (mut filled, mut sent) = (Vec::new(), Vec::new());
+                        let mut arriving: Option<(u32, &str)> = None;
+                        let (mut clicks, mut idle, mut longest) = (0, 0, 0);
+                        for look in 0..400 {
+                            if look == 2 {
+                                filled.extend(by_hand);
+                            }
+                            arriving = match arriving {
+                                Some((0, title)) => {
+                                    filled.push(title);
+                                    None
+                                }
+                                Some((left, title)) => Some((left - 1, title)),
+                                None => None,
+                            };
+                            if filled.len() == titles.len() {
+                                break;
+                            }
+                            let mut page = photo_page(&filled);
+                            if bar == "always" || bar == "while sending" && arriving.is_some() {
+                                page.push(at(PROGRESS_BAR, ""));
+                            }
+                            idle += 1;
+                            match next(&page, None, &mut op, &[]) {
+                                None => {}
+                                Some(Action::Press { then: Then::Upload(file), .. }) => {
+                                    longest = longest.max(std::mem::take(&mut idle));
+                                    clicks += 1;
+                                    assert!(arriving.is_none(), "two at the same time");
+                                    if clicks <= failing {
+                                        op.upload_failed();
+                                        continue;
+                                    }
+                                    let name = file.file_name().unwrap().to_str().unwrap().to_string();
+                                    arriving = Some((delay, titles.iter().find(|t| t.0 == name).unwrap().1));
+                                    sent.push(name);
+                                }
+                                other => panic!("{other:?}"),
+                            }
+                        }
+                        let case = format!("{delay} {bar} {failing} {by_hand:?}: {sent:?}");
+                        assert_eq!(filled.len(), titles.len(), "{case}");
+                        assert_eq!(sent.len() + by_hand.iter().len(), titles.len(), "{case}");
+                        // The next picture follows almost at once.
+                        assert!(longest <= delay + 1 + BUSY_READS, "{longest} looks, {case}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

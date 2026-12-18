@@ -202,6 +202,16 @@ pub enum Slot {
 
 /// Which picture an upload slot asks for, from the text around its button.
 pub fn slot(text: &str) -> Option<Slot> {
+    // As the owner gave them. The words below catch small differences.
+    const TITLES: [(&str, Slot); 4] = [
+        ("captura foto la finalul itp cu ansamblu vehicul cu ecusonul vizibil", Slot::Vehicle),
+        ("captura foto zona stand franare", Slot::BrakeArea),
+        ("captura foto compartiment motor", Slot::Engine),
+        ("captura foto odometru", Slot::Odometer),
+    ];
+    if let Some((_, slot)) = TITLES.iter().find(|(title, _)| text.contains(title)) {
+        return Some(*slot);
+    }
     let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
     Some(if has(&["obd", "diagnoz", "diagnostic"]) {
         Slot::Diagnosis
@@ -238,16 +248,19 @@ pub fn alternative(fuel: &str) -> bool {
 
 pub fn file_for(folder: &CarFolder, slot: Slot) -> Option<PathBuf> {
     let report = |fits: &dyn Fn(&Report) -> bool| folder.report(fits).map(|(file, _)| file.clone());
-    // The tablet's own file name, or else the only one like it.
+    // The tablet's own file name, or else the only one like it. "stand frane" and "stand-frane"
+    // are as good as "stand_frane".
+    let letters = |text: &str| normalize(text).replace([' ', '_', '-'], "");
     let photo = |own: &str, part: &str| {
         let photos = images(&folder.path);
-        let exact = photos.iter().find(|p| normalize(&name(p)) == format!("{own}.jpg")).cloned();
-        let mut alike = photos.into_iter().filter(|p| normalize(&name(p)).contains(part));
+        let stem = |p: &PathBuf| letters(&p.file_stem().unwrap_or_default().to_string_lossy());
+        let exact = photos.iter().find(|p| stem(p) == letters(own)).cloned();
+        let mut alike = photos.into_iter().filter(|p| stem(p).contains(part));
         exact.or_else(|| alike.next().filter(|_| alike.next().is_none()))
     };
     match slot {
         Slot::Vehicle => photo("ansamblu_vehicul", "ansamblu"),
-        Slot::BrakeArea => photo("stand_frane", "stand_fran"),
+        Slot::BrakeArea => photo("stand_frane", "standfran"),
         Slot::Engine => photo("compartiment_motor", "motor"),
         Slot::Odometer => photo("odometru", "odometru"),
         Slot::BrakeReport => report(&|r| r.kind == Kind::Brakes),
@@ -397,6 +410,21 @@ mod tests {
         assert_eq!(slot("altceva"), None);
         assert_eq!(slot("captura foto listing poluare altele"), None);
         assert_eq!(slot("captura foto listing poluare fotografie obligatorie"), Some(Slot::GasReport));
+    }
+
+    #[test]
+    fn finds_the_photos_however_the_words_are_joined() {
+        for (slot, names) in [
+            (Slot::BrakeArea, ["stand_frane.jpg", "stand frane.jpg", "Stand-Frane.JPG", "stand_franare_1.jpeg"]),
+            (Slot::Engine, ["compartiment_motor.jpg", "Compartiment Motor.jpg", "motor.jpg", "compartiment-motor.png"]),
+        ] {
+            for file in names {
+                let root = tree(&[]);
+                put(root.path(), file, "");
+                let folder = CarFolder { path: root.path().into(), plate: None, reports: Vec::new() };
+                assert_eq!(file_for(&folder, slot).map(|p| name(&p)), Some(file.to_string()));
+            }
+        }
     }
 
     #[test]

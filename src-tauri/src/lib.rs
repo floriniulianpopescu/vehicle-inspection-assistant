@@ -230,11 +230,18 @@ fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or_default()
 }
 
+/// The pause before the next look. Only reading slows SIRAR down, so only that counts: the time
+/// spent on an upload or a print must not delay the next step.
+fn rest(reading: Duration) -> Duration {
+    POLL.max(reading.min(Duration::from_secs(2)) * REST_FACTOR)
+}
+
 /// Follows every SIRAR window, and helps in the one in front.
 fn watch(app: AppHandle, shared: Shared) {
     let reader = Reader::new();
     let mut seen = HashSet::new();
     let mut read_at: HashMap<WindowId, Instant> = HashMap::new();
+    let mut held_up: HashMap<WindowId, &str> = HashMap::new();
     loop {
         let (watching, reporting) = {
             let inner = lock(&shared);
@@ -243,7 +250,7 @@ fn watch(app: AppHandle, shared: Shared) {
         if !reporting {
             seen.clear();
         }
-        let started = Instant::now();
+        let mut reading_time = Duration::ZERO;
         let windows = if watching { sirar::windows() } else { Vec::new() };
         let front = sirar::front();
         read_at.retain(|w, _| windows.contains(w));
@@ -260,6 +267,7 @@ fn watch(app: AppHandle, shared: Shared) {
             let reading = Instant::now();
             let page = reader.as_ref().ok().and_then(|r| r.read(window));
             let took = reading.elapsed();
+            reading_time += took;
             read_at.insert(window, Instant::now());
             let Some(page) = page else {
                 if status != Status::Reading {
@@ -315,18 +323,31 @@ fn watch(app: AppHandle, shared: Shared) {
                 let logging_in = inner.note.as_ref().is_some_and(|n| n.running);
                 // Still the active window? Nothing is done in any other.
                 // An open Windows dialog belongs to the inspector.
-                if screen == screen::Screen::Login
-                    || logging_in
-                    || sirar::front() != Some(window)
-                    || sirar::dialog(window).is_some()
-                {
+                let dialog = sirar::dialog(window).is_some();
+                let active = sirar::front() == Some(window);
+                let action = if screen == screen::Screen::Login || logging_in || !active || dialog {
                     None
                 } else {
                     inner
                         .operations
                         .get_mut(&window)
                         .and_then(|op| assist::next(&page.nodes, selected.as_deref(), op, &inner.board.cars))
+                };
+                if assist::has_empty_slots(&page.nodes) {
+                    let reason = if dialog {
+                        "a Windows dialog is open"
+                    } else if !active {
+                        "SIRAR is not the active window"
+                    } else if logging_in {
+                        "a login is running"
+                    } else {
+                        inner.operations.get(&window).map_or("", |op| op.held_up)
+                    };
+                    if held_up.insert(window, reason) != Some(reason) && !reason.is_empty() {
+                        log_upload(&inner.dir, &format!("waiting: {reason}"));
+                    }
                 }
+                action
             };
             if let (Some(action), Ok(reader)) = (action, &reader) {
                 let upload = matches!(action, Action::Press { then: Then::Upload(_), .. });
@@ -375,7 +396,7 @@ fn watch(app: AppHandle, shared: Shared) {
                 let _ = app.emit("state", inner.view());
             }
         }
-        thread::sleep(POLL.max(started.elapsed().min(Duration::from_secs(2)) * REST_FACTOR));
+        thread::sleep(rest(reading_time));
     }
 }
 
@@ -940,4 +961,15 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rests_longer_only_when_reading_is_slow() {
+        let ms = Duration::from_millis;
+        assert_eq!([0, 20, 100, 300, 9000].map(|t| rest(ms(t))), [500, 500, 500, 1500, 10_000].map(ms));
+    }
 }
