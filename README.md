@@ -20,11 +20,22 @@ Tauri 2 + Rust + React, like the other two apps in the suite. Interface in Roman
   after saving the Identificare.
 - **Diagnostic:** saves the structure of SIRAR's screens with the data masked (below).
 
-In SIRAR it fills only the 4 login fields and presses only "Autentificare" and
-"Selectează" (enforced in `sirar.rs`), and only after the inspector presses a key or button.
-Each step is done once per press, so a wrong password is never retried. If a certificate
-name matches several rows, or the choice cannot be confirmed, it stops and says so.
-It sends nothing over the network.
+- **Helps on each ITP screen** (`docs/workflow-map/flows/F02-assisted-flow.md`), in the active
+  SIRAR window only:
+  - search: from the CIV, or the last 4 of the VIN, fills in the rest of a car already identified
+  - prints Raport ITP and Certificat ITP once, on the default printer
+  - copies the odometer to its confirmation box and finds the car's photo folder by it
+  - fills in brake and emission values read from the reports; selects "Rezultatele sunt
+    conforme" for the brakes only if the report says "Admis" and both values reach the minimum
+  - uploads the photos and reports, except the diagnosis report
+  - fills in the plate, saves a screenshot of "ITP salvat", and renames the pictures to
+    `CODE (1).jpg` after the inspector double-clicks the transaction code
+
+It never presses "Caută", "Pasul următor", "Continuă" or "Salvează…". It tries each thing once
+per operation and leaves boxes that already have a value alone. If anything is missing or
+unclear it leaves it to the inspector and says so. It sends nothing over the network.
+
+Not read yet: diesel (opacimeter) reports. **Oprește** pauses everything except the login keys.
 
 **Not tested against the real SIRAR yet.** The screen labels come from screenshots, and
 whether SIRAR exposes its fields to UI Automation is still open (Q-022).
@@ -43,9 +54,9 @@ whether SIRAR exposes its fields to UI Automation is still open (Q-022).
 
 ## Data kept on the PC
 
-`%LOCALAPPDATA%\VehicleInspectionAssistant\board.json`: the label typed by the inspector,
-the last 6 characters of the chassis number, and times. Finished cars are dropped after
-5 minutes, the others 12 hours after they became available. Text boxes are never read on
+`%LOCALAPPDATA%\VehicleInspectionAssistant\cars.db`: cars in progress, with CIV and VIN,
+encrypted for the current Windows user. Both are deleted when the ITP is saved; unfinished
+cars after 30 days. Text boxes are never read on
 a login screen, except to check the user and station code the assistant has just filled in.
 Password boxes are never read at all.
 
@@ -66,6 +77,10 @@ anyone at the unlocked PC can log in as any configured inspector.
 | `src-tauri/src/settings.rs` | The login buttons, keys and passwords |
 | `src-tauri/src/screen.rs` | Recognizes the screen, the time left and the chassis number |
 | `src-tauri/src/board.rs` | The cars and their countdowns |
+| `src-tauri/src/assist.rs` | Decides what to do on each screen |
+| `src-tauri/src/reports.rs`, `ocr.rs` | Read the equipment reports |
+| `src-tauri/src/folders.rs` | Finds the car's folder, picks and renames files |
+| `src-tauri/src/store.rs` | The encrypted car database |
 | `src-tauri/src/probe.rs` | Masked structure reports |
 
 `tools/observe.ps1` is the discovery recorder used on 2026-12-17. The evidence behind the

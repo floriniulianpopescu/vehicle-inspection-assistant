@@ -1,0 +1,365 @@
+//! Finds a car's photo folder and the right file for each upload, and renames the files.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use chrono::{Datelike, NaiveDate};
+
+use crate::reports::{self, Kind, Report, Word, is_plate};
+use crate::screen::normalize;
+
+const MONTHS: [&str; 12] = [
+    "ianuarie", "februarie", "martie", "aprilie", "mai", "iunie", "iulie", "august", "septembrie", "octombrie",
+    "noiembrie", "decembrie",
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CarFolder {
+    pub path: PathBuf,
+    pub plate: Option<String>,
+    /// Oldest first.
+    pub reports: Vec<(PathBuf, Report)>,
+}
+
+impl CarFolder {
+    /// The newest report that fits: a repeated test replaces the earlier one.
+    pub fn report(&self, fits: impl Fn(&Report) -> bool) -> Option<&(PathBuf, Report)> {
+        self.reports.iter().rev().find(|(_, r)| fits(r))
+    }
+}
+
+/// The folder of a day somewhere under the root: <root>/[year]/[month]/<day>.
+pub fn day_folder(root: &Path, date: NaiveDate) -> Option<PathBuf> {
+    let is_year = |p: &PathBuf| {
+        let name = normalize(&name(p));
+        // "noiembrie 2026" is a month.
+        numbers(p) == [date.year() as u32] && !MONTHS.iter().any(|m| name.contains(m))
+    };
+    let mut bases: Vec<PathBuf> = children(root).into_iter().filter(is_year).collect();
+    bases.push(root.to_path_buf());
+    bases.iter().find_map(|base| {
+        let inside = children(base);
+        inside
+            .iter()
+            .filter(|p| is_month(p, date))
+            .find_map(|month| children(month).into_iter().find(|p| is_day(p, date)))
+            .or_else(|| inside.into_iter().find(|p| is_day(p, date)))
+    })
+}
+
+fn is_month(path: &Path, date: NaiveDate) -> bool {
+    let name = normalize(&name(path));
+    let numbers = numbers(path);
+    let same_year = numbers.iter().all(|n| *n < 1000 || *n == date.year() as u32);
+    same_year && (name.contains(MONTHS[date.month0() as usize]) || numbers.first() == Some(&date.month()) && !has_letters(&name))
+}
+
+fn is_day(path: &Path, date: NaiveDate) -> bool {
+    let (d, m, y) = (date.day(), date.month(), date.year() as u32);
+    let name = normalize(&name(path));
+    if has_letters(&name) && !name.contains(MONTHS[date.month0() as usize]) {
+        return false;
+    }
+    let numbers = numbers(path);
+    [&[d][..], &[d, m], &[d, y], &[d, m, y], &[y, m, d]].contains(&&numbers[..])
+}
+
+fn has_letters(name: &str) -> bool {
+    name.chars().any(char::is_alphabetic)
+}
+
+fn numbers(path: &Path) -> Vec<u32> {
+    name(path).split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect()
+}
+
+fn name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn children(folder: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
+    let mut folders: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    folders.sort();
+    folders
+}
+
+fn images(folder: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && matches!(extension(p).as_str(), "jpg" | "jpeg" | "png"))
+        .collect();
+    files.sort();
+    files
+}
+
+fn extension(path: &Path) -> String {
+    path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+/// Remembers what was read, so each picture is read only once.
+#[derive(Default)]
+pub struct Library {
+    read: HashMap<PathBuf, (SystemTime, Option<Report>)>,
+}
+
+impl Library {
+    /// Reads the reports of every car in a day folder.
+    pub fn scan(&mut self, day: &Path, recognize: &dyn Fn(&Path) -> Option<Vec<Word>>) -> Vec<CarFolder> {
+        children(day).into_iter().map(|path| self.car(path, recognize)).collect()
+    }
+
+    fn car(&mut self, path: PathBuf, recognize: &dyn Fn(&Path) -> Option<Vec<Word>>) -> CarFolder {
+        let mut found = Vec::new();
+        for file in images(&path) {
+            let file_name = normalize(&name(&file));
+            // The photos taken with the tablet are .jpg and hold no report.
+            let may_be_report = extension(&file) == "png"
+                || !file_name.contains("stand")
+                    && ["raport", "frane", "noxe", "gaze"].iter().any(|w| file_name.contains(w));
+            let Some(changed) = fs::metadata(&file).and_then(|m| m.modified()).ok().filter(|_| may_be_report) else {
+                continue;
+            };
+            let known = self.read.get(&file).filter(|(time, _)| *time == changed).map(|(_, report)| report.clone());
+            let report = match known {
+                Some(report) => report,
+                None => {
+                    // Not readable now (still being copied?): try again at the next scan.
+                    let Some(words) = recognize(&file) else { continue };
+                    let report = reports::parse(&words);
+                    self.read.insert(file.clone(), (changed, report.clone()));
+                    report
+                }
+            };
+            if let Some(report) = report {
+                found.push((changed, file, report));
+            }
+        }
+        found.sort_by_key(|(time, ..)| *time);
+        let reports: Vec<_> = found.into_iter().map(|(_, file, report)| (file, report)).collect();
+        CarFolder { plate: plate(&path, &reports), path, reports }
+    }
+}
+
+/// The folder's own name if it is a plate, otherwise the one all reports agree on.
+fn plate(folder: &Path, reports: &[(PathBuf, Report)]) -> Option<String> {
+    let own: String = name(folder).chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_uppercase();
+    let mut printed: Vec<&String> = reports.iter().filter_map(|(_, r)| r.plate.as_ref()).collect();
+    printed.dedup();
+    if is_plate(&own) {
+        // One misread character is allowed; more means another car's report.
+        return printed.iter().all(|p| differences(p, &own) <= 1).then_some(own);
+    }
+    match printed[..] {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
+}
+
+fn differences(a: &str, b: &str) -> usize {
+    if a.len() != b.len() { usize::MAX } else { a.chars().zip(b.chars()).filter(|(a, b)| a != b).count() }
+}
+
+/// The only folder whose reports show this mileage, and no other car's data.
+pub fn find<'a>(folders: &'a [CarFolder], km: u32, vin: Option<&str>) -> Result<&'a CarFolder, usize> {
+    let fits = |folder: &&CarFolder| {
+        let mileage = |equipment: bool| -> Vec<u32> {
+            let wanted = |r: &Report| (r.kind != Kind::Diagnosis) == equipment;
+            folder.reports.iter().filter(|(_, r)| wanted(r)).filter_map(|(_, r)| r.km).collect()
+        };
+        let mut seen = mileage(true);
+        if seen.is_empty() {
+            seen = mileage(false);
+        }
+        // A few misread characters are fine; a different VIN is a different car.
+        let other_car = vin.is_some_and(|vin| {
+            folder.reports.iter().filter_map(|(_, r)| r.vin.as_ref()).any(|found| differences(found, vin) > 3)
+        });
+        folder.plate.is_some() && !seen.is_empty() && seen.iter().all(|k| *k == km) && !other_car
+    };
+    let found: Vec<&CarFolder> = folders.iter().filter(fits).collect();
+    match found[..] {
+        [one] => Ok(one),
+        _ => Err(found.len()),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Slot {
+    Vehicle,
+    BrakeArea,
+    Engine,
+    Odometer,
+    BrakeReport,
+    GasReport,
+    /// Emissions on GPL, GNC or GNL.
+    AltFuelReport,
+    Diagnosis,
+}
+
+/// Which picture an upload slot asks for, from the text around its button.
+pub fn slot(text: &str) -> Option<Slot> {
+    let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    Some(if has(&["obd", "diagnoz", "diagnostic"]) {
+        Slot::Diagnosis
+    } else if has(&["listing", "raport"]) {
+        match (has(&["polu", "emisi", "noxe"]), has(&["fran"])) {
+            (true, false) if has(&["gpl", "gnc", "gnl"]) => Slot::AltFuelReport,
+            (true, false) => Slot::GasReport,
+            (false, true) => Slot::BrakeReport,
+            _ => return None,
+        }
+    } else if has(&["odometru"]) {
+        Slot::Odometer
+    } else if has(&["motor"]) {
+        Slot::Engine
+    } else if has(&["fran"]) {
+        Slot::BrakeArea
+    } else if has(&["ansamblu", "ecuson", "vehicul"]) {
+        Slot::Vehicle
+    } else {
+        return None;
+    })
+}
+
+pub fn alternative(fuel: &str) -> bool {
+    ["gpl", "gnc", "gnl"].iter().any(|f| fuel.contains(f))
+}
+
+pub fn file_for(folder: &CarFolder, slot: Slot) -> Option<PathBuf> {
+    let report = |fits: &dyn Fn(&Report) -> bool| folder.report(fits).map(|(file, _)| file.clone());
+    let photo = |part: &str| {
+        let mut found = images(&folder.path).into_iter().filter(|p| normalize(&name(p)).contains(part));
+        found.next().filter(|_| found.next().is_none())
+    };
+    match slot {
+        Slot::Vehicle => photo("ansamblu"),
+        Slot::BrakeArea => photo("stand_fran"),
+        Slot::Engine => photo("motor"),
+        Slot::Odometer => photo("odometru"),
+        Slot::BrakeReport => report(&|r| r.kind == Kind::Brakes),
+        Slot::GasReport => report(&|r| r.kind == Kind::Gas && !alternative(&r.fuel)),
+        Slot::AltFuelReport => report(&|r| r.kind == Kind::Gas && alternative(&r.fuel)),
+        Slot::Diagnosis => None,
+    }
+}
+
+/// Renames every picture to "CODE (1).jpg", "CODE (2).jpg"... Returns how many.
+pub fn rename_all(folder: &Path, code: &str) -> Result<usize, String> {
+    if code.is_empty() || !code.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("Codul tranzacției nu este valid.".into());
+    }
+    let prefix = format!("{code} (");
+    let (done, todo): (Vec<_>, Vec<_>) = images(folder).into_iter().partition(|p| name(p).starts_with(&prefix));
+    let mut number = done.len();
+    for file in &todo {
+        let target = loop {
+            number += 1;
+            // Checked for every extension, so a number is never used twice.
+            let stem = format!("{code} ({number})");
+            if ["jpg", "jpeg", "png"].iter().all(|e| !folder.join(format!("{stem}.{e}")).exists()) {
+                break folder.join(format!("{stem}.{}", extension(file)));
+            }
+        };
+        fs::rename(file, target).map_err(|e| format!("Nu pot redenumi {}: {e}", name(file)))?;
+    }
+    Ok(todo.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reports::tests::{brakes, gas};
+
+    fn date() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, 18).unwrap()
+    }
+    fn tree(paths: &[&str]) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        for path in paths {
+            fs::create_dir_all(root.path().join(path)).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn finds_the_day_in_common_layouts() {
+        for path in ["2026/12/18", "2026/Decembrie/18", "2026/12 Decembrie/18.12.2026", "12/18", "18", "2026-12-18", "decembrie 2026/18 decembrie"] {
+            // 12/12 and 11/18 are there to be confused with.
+            let root = tree(&[path, "2025/12/18", "2026/11/18", "noiembrie 2026/18"]);
+            assert_eq!(day_folder(root.path(), date()), Some(root.path().join(path)), "{path}");
+        }
+        assert_eq!(day_folder(tree(&["2026/12/17", "2025/12/18", "18 noiembrie"]).path(), date()), None);
+    }
+
+    fn scan(root: &Path) -> Vec<CarFolder> {
+        // The file holds "brakes|gas plate km", standing in for the picture.
+        Library::default().scan(root, &|file| {
+            let text = fs::read_to_string(file).ok()?;
+            let p: Vec<&str> = text.split(' ').collect();
+            Some(if p[0] == "gas" { gas(p[1], p[2]) } else { brakes(p[1], p[2], "Admis") })
+        })
+    }
+    fn put(root: &Path, file: &str, text: &str) {
+        fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        fs::write(root.join(file), text).unwrap();
+    }
+
+    #[test]
+    fn matches_the_car_by_mileage_only_when_certain() {
+        let root = tree(&[]);
+        put(root.path(), "B01ABC/raport_1_1.png", "brakes B01ABC 56104");
+        put(root.path(), "B01ABC/raport_1_2.png", "gas B01A8C 56104");
+        put(root.path(), "B02ABC/raport_1_1.png", "brakes B02ABC 99000");
+        let folders = scan(root.path());
+        assert_eq!(find(&folders, 56104, None).unwrap().plate.as_deref(), Some("B01ABC"));
+        assert_eq!(find(&folders, 11111, None), Err(0));
+
+        put(root.path(), "B03ABC/raport_1_1.png", "brakes B03ABC 56104");
+        assert_eq!(find(&scan(root.path()), 56104, None), Err(2));
+        // Another car's report in the folder: not trusted.
+        put(root.path(), "B02ABC/raport_1_2.png", "gas IF99XYZ 99000");
+        assert_eq!(find(&scan(root.path()), 99000, None), Err(0));
+    }
+
+    #[test]
+    fn slots_and_their_files() {
+        let root = tree(&[]);
+        for photo in ["ansamblu_vehicul.jpg", "stand_frane.jpg", "compartiment_motor.jpg", "odometru.jpg"] {
+            put(root.path(), &format!("B01ABC/{photo}"), "");
+        }
+        put(root.path(), "B01ABC/raport_1_1.png", "brakes B01ABC 1");
+        put(root.path(), "B01ABC/raport_1_2.png", "gas B01ABC 1");
+        let folder = scan(root.path()).remove(0);
+        for (text, file) in [
+            ("fotografie finala ansamblu vehicul cu ecuson vizibil", "ansamblu_vehicul.jpg"),
+            ("zona test franare", "stand_frane.jpg"),
+            ("compartiment motor", "compartiment_motor.jpg"),
+            ("odometru", "odometru.jpg"),
+            ("listing franare", "raport_1_1.png"),
+            ("listing poluare", "raport_1_2.png"),
+        ] {
+            assert_eq!(name(&file_for(&folder, slot(text).unwrap()).unwrap()), file, "{text}");
+        }
+        assert_eq!(file_for(&folder, slot("listing poluare gpl/gnc/gnl").unwrap()), None);
+        assert_eq!(file_for(&folder, slot("listing obd").unwrap()), None);
+        assert_eq!(slot("altceva"), None);
+    }
+
+    #[test]
+    fn renames_once_and_loses_nothing() {
+        let root = tree(&[]);
+        for file in ["a.jpg", "b.JPG", "c.png", "note.txt", "CODE12345 (2).jpg"] {
+            put(root.path(), file, file);
+        }
+        assert_eq!(rename_all(root.path(), "CODE12345"), Ok(3));
+        assert_eq!(rename_all(root.path(), "CODE12345"), Ok(0));
+        assert_eq!(images(root.path()).len(), 4);
+        assert_eq!(fs::read_to_string(root.path().join("CODE12345 (2).jpg")).unwrap(), "CODE12345 (2).jpg");
+        assert!(root.path().join("note.txt").exists());
+        assert!(rename_all(root.path(), "../x").is_err());
+    }
+}

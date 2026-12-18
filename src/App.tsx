@@ -9,7 +9,12 @@ const STATUS: Record<View["status"], { text: string; dot: string }> = {
   unreadable: { text: "Nu pot citi SIRAR. Adăugați mașinile manual.", dot: "bg-amber-500" },
 };
 
-const clock = (ms: number) => new Date(ms).toLocaleTimeString("ro-RO", { hour: "2-digit", minute: "2-digit" });
+const clock = (ms: number) => {
+  const date = new Date(ms);
+  const time = date.toLocaleTimeString("ro-RO", { hour: "2-digit", minute: "2-digit" });
+  if (date.toDateString() === new Date().toDateString()) return time;
+  return `${date.toLocaleDateString("ro-RO", { day: "2-digit", month: "2-digit" })}, ${time}`;
+};
 
 function countdown(ms: number) {
   const seconds = Math.ceil(ms / 1000);
@@ -148,7 +153,7 @@ export default function App() {
       )}
 
       {tab === "configure" ? (
-        <Configure profiles={view.profiles} onChange={setView} />
+        <Configure view={view} onChange={setView} />
       ) : (
         <>
           {view.profiles.length > 0 && (
@@ -156,7 +161,7 @@ export default function App() {
               {view.profiles.map((profile) => (
                 <button
                   key={profile.id}
-                  disabled={view.login?.running}
+                  disabled={view.note?.running}
                   className="flex items-center justify-between gap-2 rounded border border-slate-300 bg-white px-2 py-1.5 text-left hover:bg-slate-100 disabled:opacity-50"
                   onClick={() => run(api.login(profile.id))}
                 >
@@ -166,11 +171,11 @@ export default function App() {
               ))}
             </div>
           )}
-          {view.login && (
+          {view.note && (
             <p
-              className={`rounded px-2 py-1 text-xs ${view.login.failed ? "bg-amber-100 text-amber-900" : "bg-slate-200"}`}
+              className={`rounded px-2 py-1 text-xs ${view.note.failed ? "bg-amber-100 text-amber-900" : "bg-slate-200"}`}
             >
-              {view.login.text}
+              {view.note.text}
             </p>
           )}
 

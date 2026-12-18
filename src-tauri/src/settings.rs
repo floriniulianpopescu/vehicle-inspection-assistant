@@ -23,6 +23,8 @@ pub struct Profile {
 #[serde(default)]
 pub struct Settings {
     pub profiles: Vec<Profile>,
+    /// The folder that holds the photos, by year, month, day and plate.
+    pub photos_root: Option<std::path::PathBuf>,
 }
 
 pub struct Secrets {

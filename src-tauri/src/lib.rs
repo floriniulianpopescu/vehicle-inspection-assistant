@@ -1,31 +1,46 @@
+mod assist;
 mod board;
+mod folders;
 mod login;
+mod ocr;
 mod probe;
+mod reports;
 mod screen;
 mod settings;
 mod sirar;
+mod store;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use board::{Board, Car};
+use assist::{Action, Operation, Then};
+use board::{Board, WAIT_MS};
+use chrono::{Local, NaiveDate, TimeZone};
+use folders::Library;
 use login::{Certificate, Picked, Progress, Step};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use settings::{Profile, Secrets, Settings};
-use sirar::{Reader, Reading};
+use sirar::{Page, Reader, WindowId};
+use store::Store;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
-const POLL: Duration = Duration::from_secs(1);
-/// Reading may take at most about 1/20 of the time, however slow the PC is.
-const REST_FACTOR: u32 = 20;
+const POLL: Duration = Duration::from_millis(500);
+/// SIRAR windows that are not in front only need their saves noticed.
+const BACKGROUND_POLL: Duration = Duration::from_secs(5);
+/// Reading may take at most about 1/6 of the time, however slow the PC is.
+const REST_FACTOR: u32 = 5;
+const PHOTOS_POLL: Duration = Duration::from_secs(3);
+/// Older cars stay known for the search, but off the list.
+const LISTED_MS: i64 = 3 * 24 * 60 * 60 * 1000;
 const MAX_REPORTS: usize = 100;
 const LOGIN_POLL: Duration = Duration::from_millis(200);
 /// How long to look for the login form, and then for each next screen.
@@ -43,7 +58,7 @@ enum Status {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct LoginNote {
+struct Note {
     running: bool,
     failed: bool,
     text: String,
@@ -51,8 +66,14 @@ struct LoginNote {
 
 struct Inner {
     board: Board,
+    /// None if the database could not be opened.
+    store: Option<Store>,
+    /// What each SIRAR window is doing.
+    operations: HashMap<WindowId, Operation>,
     settings: Settings,
-    login: Option<LoginNote>,
+    photos: Photos,
+    /// The last thing the assistant did or could not do.
+    note: Option<Note>,
     /// Keys another program already holds.
     blocked_keys: Vec<String>,
     status: Status,
@@ -66,12 +87,34 @@ struct Inner {
 
 type Shared = Arc<Mutex<Inner>>;
 
+#[derive(Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Photos {
+    /// Today's folder, once found.
+    today: Option<String>,
+    /// How many of today's cars have readable reports.
+    cars: usize,
+    problem: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CarView {
+    id: u64,
+    label: String,
+    chassis_end: Option<String>,
+    ready_at: i64,
+    done_at: Option<i64>,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct View {
-    cars: Vec<Car>,
+    cars: Vec<CarView>,
     profiles: Vec<Profile>,
-    login: Option<LoginNote>,
+    photos_root: Option<String>,
+    photos: Photos,
+    note: Option<Note>,
     blocked_keys: Vec<String>,
     status: Status,
     watching: bool,
@@ -84,9 +127,23 @@ struct View {
 impl Inner {
     fn view(&self) -> View {
         View {
-            cars: self.board.cars.clone(),
+            cars: self
+                .board
+                .cars
+                .iter()
+                .filter(|c| now_ms() - c.ready_at < LISTED_MS)
+                .map(|c| CarView {
+                    id: c.id,
+                    label: c.label.clone(),
+                    chassis_end: c.vin.as_ref().map(|v| v[v.len().saturating_sub(6)..].to_string()),
+                    ready_at: c.ready_at,
+                    done_at: c.done_at,
+                })
+                .collect(),
             profiles: self.settings.profiles.clone(),
-            login: self.login.clone(),
+            photos_root: self.settings.photos_root.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            photos: self.photos.clone(),
+            note: self.note.clone(),
             blocked_keys: self.blocked_keys.clone(),
             status: self.status,
             watching: self.watching,
@@ -98,7 +155,9 @@ impl Inner {
     }
 
     fn save(&mut self) {
-        self.save_error = write_file(&self.dir, "board", &self.board).err().map(|e| e.to_string());
+        if let Some(store) = &mut self.store {
+            self.save_error = store.save(&self.board.cars).err();
+        }
     }
 }
 
@@ -127,10 +186,11 @@ fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or_default()
 }
 
-/// Looks at SIRAR once a second.
+/// Follows every SIRAR window, and helps in the one in front.
 fn watch(app: AppHandle, shared: Shared) {
     let reader = Reader::new();
     let mut seen = HashSet::new();
+    let mut read_at: HashMap<WindowId, Instant> = HashMap::new();
     loop {
         let (watching, reporting) = {
             let inner = lock(&shared);
@@ -140,55 +200,205 @@ fn watch(app: AppHandle, shared: Shared) {
             seen.clear();
         }
         let started = Instant::now();
-        let reading = match &reader {
-            _ if !watching => None,
-            Ok(reader) => Some(reader.read()),
-            Err(_) => Some(Reading::Unreadable),
-        };
-        let took = started.elapsed();
-        {
-            let mut inner = lock(&shared);
-            // Paused or resumed while reading: drop what was read.
-            if inner.watching == watching {
-                let status = match &reading {
-                    None => Status::Paused,
-                    Some(Reading::NotRunning) => Status::NotRunning,
-                    Some(Reading::Unreadable) => Status::Unreadable,
-                    Some(Reading::Page(_)) => Status::Reading,
-                };
-                let mut changed = std::mem::replace(&mut inner.status, status) != status;
-                if let Some(Reading::Page(page)) = &reading {
-                    let nodes = &page.nodes;
-                    let screen = screen::recognize(nodes);
-                    // In the background SIRAR's countdown may stand still, so it is not trusted.
-                    let stale = !page.front && matches!(screen, screen::Screen::Timer { .. });
-                    if !stale
-                        && inner.board.observe(&screen, nodes, now_ms()) {
-                        inner.save();
-                        changed = true;
-                    }
-                    if reporting
-                        && inner.reporting
-                        && inner.reports < MAX_REPORTS
-                        && seen.insert(probe::fingerprint(&screen, nodes))
-                    {
-                        let dir = inner.dir.join("probe");
-                        let file = dir.join(format!("{}_{}.txt", now_ms(), screen.id()));
-                        let text = probe::report(&screen, nodes, took.as_millis());
-                        match fs::create_dir_all(&dir).and_then(|_| fs::write(file, text)) {
-                            Ok(()) => inner.reports += 1,
-                            Err(e) => inner.save_error = Some(e.to_string()),
-                        }
-                        changed = true;
-                    }
+        let windows = if watching { sirar::windows() } else { Vec::new() };
+        let front = sirar::front();
+        read_at.retain(|w, _| windows.contains(w));
+        let mut status = if watching { Status::NotRunning } else { Status::Paused };
+        for &window in &windows {
+            let in_front = front == Some(window);
+            if !in_front && read_at.get(&window).is_some_and(|t| t.elapsed() < BACKGROUND_POLL) {
+                // Not read this time: keep what the status was.
+                if status == Status::NotRunning {
+                    status = lock(&shared).status;
                 }
-                if changed {
+                continue;
+            }
+            let reading = Instant::now();
+            let page = reader.as_ref().ok().and_then(|r| r.read(window));
+            let took = reading.elapsed();
+            read_at.insert(window, Instant::now());
+            let Some(page) = page else {
+                if status != Status::Reading {
+                    status = Status::Unreadable;
+                }
+                continue;
+            };
+            status = Status::Reading;
+            let screen = screen::recognize(&page.nodes);
+            let selected = (in_front && screen == screen::Screen::ItpSaved)
+                .then(|| reader.as_ref().ok()?.selected_text(&page))
+                .flatten();
+            let action = {
+                let mut guard = lock(&shared);
+                let inner = &mut *guard;
+                // Paused while reading: drop what was read.
+                if !inner.watching {
+                    break;
+                }
+                let operation = inner.operations.entry(window).or_default();
+                if inner.board.observe(operation, &screen, &page.nodes, in_front, now_ms()) {
+                    inner.save();
+                    let _ = app.emit("state", inner.view());
+                }
+                if reporting
+                    && inner.reporting
+                    && inner.reports < MAX_REPORTS
+                    && seen.insert(probe::fingerprint(&screen, &page.nodes))
+                {
+                    let dir = inner.dir.join("probe");
+                    let file = dir.join(format!("{}_{}.txt", now_ms(), screen.id()));
+                    let text = probe::report(&screen, &page.nodes, took.as_millis());
+                    match fs::create_dir_all(&dir).and_then(|_| fs::write(file, text)) {
+                        Ok(()) => inner.reports += 1,
+                        Err(e) => inner.save_error = Some(e.to_string()),
+                    }
+                    let _ = app.emit("state", inner.view());
+                }
+                let logging_in = inner.note.as_ref().is_some_and(|n| n.running);
+                // Still the active window? Nothing is done in any other.
+                if screen == screen::Screen::Login || logging_in || sirar::front() != Some(window) {
+                    None
+                } else {
+                    inner
+                        .operations
+                        .get_mut(&window)
+                        .and_then(|op| assist::next(&page.nodes, selected.as_deref(), op, &inner.board.cars))
+                }
+            };
+            if let (Some(action), Ok(reader)) = (action, &reader) {
+                let (failed, text) = match perform(reader, window, &page, action) {
+                    Ok(None) => continue,
+                    Ok(Some(text)) => (false, text),
+                    Err(text) => (true, text),
+                };
+                let mut inner = lock(&shared);
+                // A login started meanwhile shows its own note.
+                if !inner.note.as_ref().is_some_and(|n| n.running) {
+                    inner.note = Some(Note { running: false, failed, text });
                     let _ = app.emit("state", inner.view());
                 }
             }
         }
-        thread::sleep(POLL.max(took * REST_FACTOR));
+        {
+            let mut inner = lock(&shared);
+            inner.operations.retain(|w, _| windows.contains(w));
+            if inner.watching == watching && inner.status != status {
+                inner.status = status;
+                let _ = app.emit("state", inner.view());
+            }
+        }
+        thread::sleep(POLL.max(started.elapsed().min(Duration::from_secs(2)) * REST_FACTOR));
     }
+}
+
+/// Carries out one step. The text is for the inspector.
+fn perform(reader: &Reader, window: WindowId, page: &Page, action: Action) -> Result<Option<String>, String> {
+    Ok(match action {
+        Action::Write { index, text } => {
+            reader.write(page, index, &text)?;
+            None
+        }
+        Action::Press { index, then } => {
+            // A dialog already open belongs to the inspector.
+            if sirar::dialog(window).is_some() {
+                return Err("O fereastră Windows este deja deschisă în SIRAR. Continuați dvs.".into());
+            }
+            reader.press(page, index)?;
+            match then {
+                Then::Nothing => None,
+                Then::Print => {
+                    sirar::confirm_print(window)?;
+                    Some("Trimis la imprimantă.".into())
+                }
+                Then::Upload(file) => {
+                    sirar::choose_file(window, &file)?;
+                    Some(format!("Încărcat: {}", file.file_name().unwrap_or_default().to_string_lossy()))
+                }
+            }
+        }
+        Action::Open { index } => {
+            reader.open(page, index)?;
+            None
+        }
+        Action::Choose { index } => {
+            reader.pick(page, index)?;
+            Some("Frâne: am ales „Rezultatele sunt conforme”. Verificați înainte de a continua.".into())
+        }
+        Action::Screenshot(file) => {
+            sirar::screenshot(window, &file)?;
+            Some("Captura ITP este salvată. Dublu clic pe cod pentru a redenumi pozele.".into())
+        }
+        Action::Rename { folder, code } => {
+            let count = folders::rename_all(&folder, &code)?;
+            Some(format!("{count} poze redenumite cu {code}."))
+        }
+        Action::Tell(text) => return Err(text),
+    })
+}
+
+/// Reads today's reports as they arrive, and finds the folder for each car by its mileage.
+fn find_photos(app: AppHandle, shared: Shared) {
+    let mut library = Library::default();
+    loop {
+        let (root, wanted) = {
+            let mut guard = lock(&shared);
+            let inner = &mut *guard;
+            let mut wanted = Vec::new();
+            for (window, op) in &inner.operations {
+                if let (Some(km), None) = (op.km, &op.folder) {
+                    // The photos may be from the day of the Identificare.
+                    let saved = inner.board.current(op).and_then(|c| day_of(c.ready_at - WAIT_MS));
+                    wanted.push((*window, km, op.vin.clone(), saved));
+                }
+            }
+            (inner.settings.photos_root.clone().filter(|_| inner.watching), wanted)
+        };
+        if let Some(root) = root {
+            let today = Local::now().date_naive();
+            let mut dates = vec![today];
+            dates.extend(wanted.iter().filter_map(|w| w.3));
+            dates.sort();
+            dates.dedup();
+            let mut photos = Photos::default();
+            let mut cars = Vec::new();
+            if !ocr::available() {
+                photos.problem = Some("Windows nu are instalată recunoașterea de text (OCR).".into());
+            }
+            for date in dates {
+                let day = folders::day_folder(&root, date);
+                let found = day.as_deref().map(|d| library.scan(d, &|file| ocr::words(file))).unwrap_or_default();
+                if date == today {
+                    photos.today = day.map(|d| d.to_string_lossy().into_owned());
+                    photos.cars = found.iter().filter(|c| !c.reports.is_empty()).count();
+                }
+                cars.extend(found);
+            }
+            let mut guard = lock(&shared);
+            let inner = &mut *guard;
+            let mut changed = inner.photos != photos;
+            inner.photos = photos;
+            for (window, km, vin, _) in wanted {
+                let Ok(folder) = folders::find(&cars, km, vin.as_deref()) else { continue };
+                let Some(op) = inner.operations.get_mut(&window).filter(|op| op.km == Some(km)) else { continue };
+                op.folder = Some(folder.clone());
+                if let (Some(car), Some(plate)) = (inner.board.current(op), &folder.plate)
+                    && car.label.is_empty()
+                {
+                    car.label = plate.clone();
+                }
+                inner.save();
+                changed = true;
+            }
+            if changed {
+                let _ = app.emit("state", inner.view());
+            }
+        }
+        thread::sleep(PHOTOS_POLL);
+    }
+}
+
+fn day_of(ms: i64) -> Option<NaiveDate> {
+    Local.timestamp_millis_opt(ms).single().map(|t| t.date_naive())
 }
 
 /// Separate from `watch`, so a slow SIRAR never delays an alert.
@@ -220,7 +430,7 @@ fn hold_keys(app: AppHandle, shared: Shared) {
     let mut held: Vec<String> = Vec::new();
     loop {
         // The lock must be free here: registering waits for the main thread.
-        let wanted: Vec<String> = if sirar::in_front() {
+        let wanted: Vec<String> = if sirar::front().is_some() {
             let inner = lock(&shared);
             inner.settings.profiles.iter().map(|p| p.hotkey.clone()).filter(|k| !k.is_empty()).collect()
         } else {
@@ -264,20 +474,20 @@ fn key_pressed(app: &AppHandle, key: &Shortcut) {
 fn start_login(app: AppHandle, shared: Shared, id: u64) {
     let profile = {
         let mut inner = lock(&shared);
-        if inner.login.as_ref().is_some_and(|l| l.running) {
+        if inner.note.as_ref().is_some_and(|l| l.running) {
             return;
         }
         let Some(profile) = inner.settings.profiles.iter().find(|p| p.id == id).cloned() else { return };
-        inner.login = Some(LoginNote { running: true, failed: false, text: format!("{}: autentificare…", profile.name) });
+        inner.note = Some(Note { running: true, failed: false, text: format!("{}: autentificare…", profile.name) });
         let _ = app.emit("state", inner.view());
         profile
     };
     thread::spawn(move || {
         let result = settings::secrets(id).and_then(|secrets| log_in(&profile, &secrets));
         let mut inner = lock(&shared);
-        inner.login = Some(match result {
-            Ok(()) => LoginNote { running: false, failed: false, text: format!("{}: certificate alese.", profile.name) },
-            Err(text) => LoginNote { running: false, failed: true, text: format!("{}: {text}", profile.name) },
+        inner.note = Some(match result {
+            Ok(()) => Note { running: false, failed: false, text: format!("{}: certificate alese.", profile.name) },
+            Err(text) => Note { running: false, failed: true, text: format!("{}: {text}", profile.name) },
         });
         let _ = app.emit("state", inner.view());
     });
@@ -287,13 +497,16 @@ fn start_login(app: AppHandle, shared: Shared, id: u64) {
 fn log_in(profile: &Profile, secrets: &Secrets) -> Result<(), String> {
     const NOT_KEPT: &str = "SIRAR nu a păstrat datele completate. Completați dvs.";
     let reader = Reader::new()?;
+    // The same window from start to end, whatever the inspector clicks on meanwhile.
+    let window = sirar::front()
+        .or_else(|| sirar::windows().first().copied())
+        .ok_or("SIRAR nu este deschis.")?;
     let mut progress = Progress::default();
     let mut last_step = Instant::now();
     loop {
-        let (step, page) = match reader.read() {
-            Reading::NotRunning => (Step::Wait("SIRAR nu este deschis.".into()), None),
-            Reading::Unreadable => (Step::Wait("Nu pot citi SIRAR.".into()), None),
-            Reading::Page(page) => (
+        let (step, page) = match reader.read(window) {
+            None => (Step::Wait("Nu pot citi SIRAR.".into()), None),
+            Some(page) => (
                 login::next(&page.nodes, &progress, &profile.user_certificate, &profile.station_certificate),
                 Some(page),
             ),
@@ -421,6 +634,23 @@ fn delete_profile(shared: State<Shared>, id: u64) -> Result<View, String> {
     Ok(inner.view())
 }
 
+/// Asks for the photo folder. Async, because the dialog must not block the window.
+#[tauri::command]
+async fn choose_photos_root(app: AppHandle, shared: State<'_, Shared>) -> Result<View, String> {
+    let mut dialog = app.dialog().file();
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&window);
+    }
+    let chosen = dialog.blocking_pick_folder();
+    let mut inner = lock(&shared);
+    if let Some(folder) = chosen {
+        inner.settings.photos_root = Some(folder.into_path().map_err(|e| e.to_string())?);
+        inner.photos = Photos::default();
+        write_file(&inner.dir, "settings", &inner.settings).map_err(|e| e.to_string())?;
+    }
+    Ok(inner.view())
+}
+
 #[tauri::command]
 fn run_login(app: AppHandle, shared: State<Shared>, id: u64) -> View {
     start_login(app, shared.inner().clone(), id);
@@ -429,16 +659,24 @@ fn run_login(app: AppHandle, shared: State<Shared>, id: u64) -> View {
 
 pub fn run() {
     let dir = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("VehicleInspectionAssistant");
+    let opened = Store::open(&dir).and_then(|store| Ok((store.load()?, store)));
+    let (cars, store, save_error) = match opened {
+        Ok((cars, store)) => (cars, Some(store), None),
+        Err(e) => (Vec::new(), None, Some(format!("baza de date nu se deschide: {e}"))),
+    };
     let shared: Shared = Arc::new(Mutex::new(Inner {
-        board: load_file(&dir, "board"),
+        board: Board { cars },
+        store,
+        operations: HashMap::new(),
+        photos: Photos::default(),
         settings: load_file(&dir, "settings"),
-        login: None,
+        note: None,
         blocked_keys: Vec::new(),
         status: Status::NotRunning,
         watching: true,
         reporting: false,
         reports: 0,
-        save_error: None,
+        save_error,
         dir,
     }));
     tauri::Builder::default()
@@ -454,6 +692,7 @@ pub fn run() {
                 })
                 .build(),
         )
+        .plugin(tauri_plugin_dialog::init())
         .manage(shared.clone())
         .on_window_event(|window, event| {
             // Closing keeps the countdowns and keys working; "Ieșire" in the tray quits.
@@ -471,6 +710,8 @@ pub fn run() {
             thread::spawn(move || alert(handle, state));
             let (handle, state) = (app.handle().clone(), shared.clone());
             thread::spawn(move || hold_keys(handle, state));
+            let (handle, state) = (app.handle().clone(), shared.clone());
+            thread::spawn(move || find_photos(handle, state));
 
             let open = MenuItem::with_id(app, "open", "Deschide", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Ieșire", true, None::<&str>)?;
@@ -506,7 +747,8 @@ pub fn run() {
             set_reporting,
             save_profile,
             delete_profile,
-            run_login
+            run_login,
+            choose_photos_root
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

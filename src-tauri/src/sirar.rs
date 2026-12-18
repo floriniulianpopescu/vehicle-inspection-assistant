@@ -1,23 +1,20 @@
-//! Reads the SIRAR window through UI Automation, in front or in the background.
-//!
-//! The only things it can change in SIRAR are the login boxes, the certificate row, and
-//! the two buttons in `login.rs`. It uses no mouse, keyboard or focus.
+//! Reads and fills in the SIRAR windows through UI Automation, without mouse, keyboard
+//! or focus. It can press only the buttons in `PRESSABLE`: nothing that goes to the next
+//! step or saves.
 
+use crate::assist::{OPEN_REPORT, PRINT, UPLOAD};
+use crate::login::{CONFIRM, SUBMIT};
 use crate::screen::Node;
 
+pub type WindowId = isize;
+
 #[cfg_attr(not(windows), allow(dead_code))]
-pub enum Reading {
-    /// There is no SIRAR window.
-    NotRunning,
-    /// SIRAR is open but exposes no usable content.
-    Unreadable,
-    Page(Page),
+fn pressable(name: &str) -> bool {
+    [SUBMIT, CONFIRM, OPEN_REPORT, UPLOAD].contains(&name) || PRINT.contains(&name)
 }
 
 pub struct Page {
     pub nodes: Vec<Node>,
-    /// SIRAR is the active window.
-    pub front: bool,
     /// The live elements, in the same order as `nodes`.
     #[cfg(windows)]
     elements: Vec<windows::Win32::UI::Accessibility::IUIAutomationElement>,
@@ -25,7 +22,9 @@ pub struct Page {
 
 #[cfg(not(windows))]
 mod platform {
-    use super::{Page, Reading};
+    use std::path::Path;
+
+    use super::{Page, WindowId};
 
     const ONLY: &str = "Disponibil doar pe Windows.";
 
@@ -34,8 +33,8 @@ mod platform {
         pub fn new() -> Result<Self, String> {
             Ok(Reader)
         }
-        pub fn read(&self) -> Reading {
-            Reading::NotRunning
+        pub fn read(&self, _: WindowId) -> Option<Page> {
+            None
         }
         pub fn write(&self, _: &Page, _: usize, _: &str) -> Result<(), String> {
             Err(ONLY.into())
@@ -49,10 +48,31 @@ mod platform {
         pub fn pick(&self, _: &Page, _: usize) -> Result<bool, String> {
             Err(ONLY.into())
         }
+        pub fn open(&self, _: &Page, _: usize) -> Result<(), String> {
+            Err(ONLY.into())
+        }
+        pub fn selected_text(&self, _: &Page) -> Option<String> {
+            None
+        }
     }
     pub fn beep() {}
-    pub fn in_front() -> bool {
-        false
+    pub fn windows() -> Vec<WindowId> {
+        Vec::new()
+    }
+    pub fn front() -> Option<WindowId> {
+        None
+    }
+    pub fn dialog(_: WindowId) -> Option<WindowId> {
+        None
+    }
+    pub fn confirm_print(_: WindowId) -> Result<(), String> {
+        Err(ONLY.into())
+    }
+    pub fn choose_file(_: WindowId, _: &Path) -> Result<(), String> {
+        Err(ONLY.into())
+    }
+    pub fn screenshot(_: WindowId, _: &Path) -> Result<(), String> {
+        Err(ONLY.into())
     }
     pub fn hide(window: &tauri::WebviewWindow) {
         let _ = window.hide();
@@ -64,7 +84,15 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
-    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{
+        BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+        DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
+    };
+    use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
     use windows::Win32::System::Diagnostics::Debug::MessageBeep;
     use windows::Win32::System::Threading::{
@@ -72,19 +100,25 @@ mod platform {
     };
     use windows::Win32::UI::Accessibility::*;
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-        MB_ICONEXCLAMATION, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SetForegroundWindow, ShowWindow,
+        BM_CLICK, EnumChildWindows, EnumWindows, GW_OWNER, GetClassNameW, GetDlgCtrlID, GetDlgItem,
+        GetForegroundWindow, GetParent, GetWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible, MB_ICONEXCLAMATION, PostMessageW, SMTO_ABORTIFHUNG, SW_HIDE, SW_RESTORE, SW_SHOW,
+        SW_SHOWNOACTIVATE, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_GETTEXT, WM_SETTEXT,
     };
     use windows::core::{BOOL, BSTR, Interface, PWSTR};
 
-    use super::{Page, Reading};
-    use crate::login::{CONFIRM, SUBMIT};
+    use super::{Page, WindowId, pressable};
     use crate::screen::normalize;
     use crate::screen::{Kind, Node, Screen, recognize};
 
     const PROCESS: &str = "sirar.exe";
     /// Electron windows. Leaves out SIRAR's native Open and Print dialogs.
     const WINDOW_CLASS: &str = "Chrome_WidgetWin_1";
+    /// Windows' own dialogs: Print and Open.
+    const DIALOG_CLASS: &str = "#32770";
+    const DIALOG_OK: i32 = 1;
+    const DIALOG_FILE_NAME: i32 = 1148;
+    const DIALOG_WAIT: Duration = Duration::from_secs(15);
     /// Fewer elements than this is just the window frame, not a page.
     const MIN_NODES: usize = 8;
     const MAX_NODES: usize = 5000;
@@ -115,6 +149,7 @@ mod platform {
                         UIA_AutomationIdPropertyId,
                         UIA_IsPasswordPropertyId,
                         UIA_IsEnabledPropertyId,
+                        UIA_HasKeyboardFocusPropertyId,
                     ] {
                         cache.AddProperty(property)?;
                     }
@@ -126,26 +161,24 @@ mod platform {
             build().map_err(|e| e.to_string())
         }
 
-        pub fn read(&self) -> Reading {
-            let Some(window) = find_window() else { return Reading::NotRunning };
-            let front = window == unsafe { GetForegroundWindow() };
-            let Ok(root) = (unsafe { self.automation.ElementFromHandleBuildCache(window, &self.cache) }) else {
-                return Reading::Unreadable;
-            };
+        /// None if the window exposes no usable content.
+        pub fn read(&self, window: WindowId) -> Option<Page> {
+            let root = unsafe { self.automation.ElementFromHandleBuildCache(handle(window), &self.cache) }.ok()?;
             let (mut nodes, mut elements) = (Vec::new(), Vec::new());
             walk(&root, 0, &mut nodes, &mut elements);
             if nodes.len() < MIN_NODES {
-                return Reading::Unreadable;
+                return None;
             }
             // On a login screen the text boxes are never read.
             if recognize(&nodes) != Screen::Login {
                 for (node, element) in nodes.iter_mut().zip(&elements) {
-                    if node.kind == Kind::Edit && !node.password {
+                    let choice = node.control_type == UIA_ComboBoxControlTypeId.0;
+                    if (node.kind == Kind::Edit || choice) && !node.password {
                         node.value = value(element).unwrap_or_default();
                     }
                 }
             }
-            Reading::Page(Page { nodes, front, elements })
+            Some(Page { nodes, elements })
         }
 
         /// Puts text in a box of the page, replacing what was there.
@@ -163,13 +196,13 @@ mod platform {
             !page.nodes[index].password && value(&page.elements[index]).as_deref() == Some(text)
         }
 
-        /// Presses one of the two allowed buttons; refuses anything else.
+        /// Presses one of the allowed buttons; refuses anything else.
         pub fn press(&self, page: &Page, index: usize) -> Result<(), String> {
             let element = &page.elements[index];
             unsafe {
                 // Asked again now, in case the page changed under us.
                 let name = element.CurrentName().map(|s| normalize(&s.to_string())).unwrap_or_default();
-                if name != SUBMIT && name != CONFIRM {
+                if !pressable(&name) {
                     return Err("Ecranul SIRAR s-a schimbat. Continuați dvs.".into());
                 }
                 element
@@ -179,7 +212,37 @@ mod platform {
             }
         }
 
-        /// Chooses a row of the certificate list. Ok(true) if SIRAR reports it as selected.
+        /// Opens a choice box.
+        pub fn open(&self, page: &Page, index: usize) -> Result<(), String> {
+            let element = &page.elements[index];
+            unsafe {
+                element
+                    .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+                    .and_then(|list| list.Expand())
+                    .or_else(|_| {
+                        element
+                            .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
+                                UIA_LegacyIAccessiblePatternId,
+                            )?
+                            .DoDefaultAction()
+                    })
+                    .map_err(|_| "Nu pot deschide lista. Alegeți dvs.".to_string())
+            }
+        }
+
+        /// The text the inspector has selected on the page.
+        pub fn selected_text(&self, page: &Page) -> Option<String> {
+            let document = page.nodes.iter().position(|n| n.control_type == UIA_DocumentControlTypeId.0)?;
+            unsafe {
+                let text: IUIAutomationTextPattern =
+                    page.elements[document].GetCurrentPatternAs(UIA_TextPatternId).ok()?;
+                let range = text.GetSelection().ok()?.GetElement(0).ok()?;
+                let selected = range.GetText(64).ok()?.to_string();
+                Some(selected.trim().to_string()).filter(|s| !s.is_empty())
+            }
+        }
+
+        /// Chooses a row of a list. Ok(true) if SIRAR reports it as selected.
         pub fn pick(&self, page: &Page, index: usize) -> Result<bool, String> {
             let element = &page.elements[index];
             unsafe {
@@ -196,31 +259,186 @@ mod platform {
                     .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
                     .and_then(|row| row.DoDefaultAction())
                     .map(|_| false)
-                    .map_err(|_| "Nu pot alege certificatul. Alegeți dvs.".to_string())
+                    .map_err(|_| "Nu pot alege din listă. Alegeți dvs.".to_string())
             }
         }
     }
 
-    /// The SIRAR window closest to the front, minimized ones last.
-    fn find_window() -> Option<HWND> {
-        unsafe extern "system" fn visit(window: HWND, found: LPARAM) -> BOOL {
-            unsafe {
-                if IsWindowVisible(window).as_bool() && is_sirar(window) {
-                    (*(found.0 as *mut Vec<HWND>)).push(window);
-                }
-            }
+    fn handle(window: WindowId) -> HWND {
+        HWND(window as *mut _)
+    }
+
+    fn collect(visit: impl FnOnce(windows::Win32::UI::WindowsAndMessaging::WNDENUMPROC, LPARAM)) -> Vec<HWND> {
+        unsafe extern "system" fn add(window: HWND, found: LPARAM) -> BOOL {
+            unsafe { (*(found.0 as *mut Vec<HWND>)).push(window) };
             true.into()
         }
         let mut found: Vec<HWND> = Vec::new();
-        unsafe {
-            let _ = EnumWindows(Some(visit), LPARAM(&raw mut found as isize));
-            found.iter().find(|w| !IsIconic(**w).as_bool()).or(found.first()).copied()
+        visit(Some(add), LPARAM(&raw mut found as isize));
+        found
+    }
+
+    fn top_windows() -> Vec<HWND> {
+        let mut found = collect(|add, list| {
+            let _ = unsafe { EnumWindows(add, list) };
+        });
+        found.retain(|w| unsafe { IsWindowVisible(*w).as_bool() });
+        found
+    }
+
+    /// The open SIRAR windows, the one closest to the front first and minimized ones last.
+    pub fn windows() -> Vec<WindowId> {
+        let mut found = top_windows();
+        found.retain(|w| is_sirar(*w, WINDOW_CLASS));
+        found.sort_by_key(|w| unsafe { IsIconic(*w).as_bool() });
+        found.into_iter().map(|w| w.0 as WindowId).collect()
+    }
+
+    /// The SIRAR window the inspector is working in.
+    pub fn front() -> Option<WindowId> {
+        let window = unsafe { GetForegroundWindow() };
+        (!window.is_invalid() && is_sirar(window, WINDOW_CLASS)).then_some(window.0 as WindowId)
+    }
+
+    /// A Windows dialog opened from this SIRAR window.
+    pub fn dialog(window: WindowId) -> Option<WindowId> {
+        top_windows()
+            .into_iter()
+            .find(|d| {
+                is_sirar(*d, DIALOG_CLASS) && unsafe { GetWindow(*d, GW_OWNER) }.is_ok_and(|o| o == handle(window))
+            })
+            .map(|d| d.0 as WindowId)
+    }
+
+    fn wait_for<T>(mut look: impl FnMut() -> Option<T>) -> Option<T> {
+        let started = Instant::now();
+        loop {
+            if let Some(found) = look() {
+                return Some(found);
+            }
+            if started.elapsed() > DIALOG_WAIT {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(150));
         }
     }
 
-    pub fn in_front() -> bool {
-        let window = unsafe { GetForegroundWindow() };
-        !window.is_invalid() && is_sirar(window)
+    /// Presses the dialog's main button and waits for the dialog to close.
+    fn accept(window: WindowId, dialog: HWND) -> bool {
+        unsafe {
+            let Ok(button) = GetDlgItem(Some(dialog), DIALOG_OK) else { return false };
+            if PostMessageW(Some(button), BM_CLICK, WPARAM(0), LPARAM(0)).is_err() {
+                return false;
+            }
+        }
+        wait_for(|| self::dialog(window).is_none().then_some(())).is_some()
+    }
+
+    /// Prints on the printer Windows has already selected in the dialog: the default one.
+    pub fn confirm_print(window: WindowId) -> Result<(), String> {
+        let dialog = wait_for(|| {
+            let dialog = handle(dialog(window)?);
+            let mut title = [0u16; 128];
+            let length = unsafe { GetWindowTextW(dialog, &mut title) } as usize;
+            let title = normalize(&String::from_utf16_lossy(&title[..length]));
+            // Not, for example, an error message, which has the same class.
+            ["print", "imprimare", "tiparire", "imprima"].iter().any(|t| title.contains(t)).then_some(dialog)
+        })
+        .ok_or("Nu a apărut fereastra de imprimare. Imprimați dvs.")?;
+        if accept(window, dialog) { Ok(()) } else { Err("Verificați imprimanta: fereastra de imprimare a rămas deschisă.".into()) }
+    }
+
+    /// Types the path in the Open dialog and confirms it.
+    pub fn choose_file(window: WindowId, file: &Path) -> Result<(), String> {
+        let (dialog, name_box) = wait_for(|| {
+            let dialog = handle(dialog(window)?);
+            let parts = collect(|add, list| {
+                let _ = unsafe { EnumChildWindows(Some(dialog), add, list) };
+            });
+            // The box itself, or inside up to two wrappers that carry the id.
+            let is_name = |mut w: HWND| {
+                (0..3).any(|_| unsafe {
+                    let found = GetDlgCtrlID(w) == DIALOG_FILE_NAME;
+                    w = GetParent(w).unwrap_or_default();
+                    found
+                })
+            };
+            let name_box = parts.into_iter().find(|w| class(*w) == "Edit" && is_name(*w))?;
+            Some((dialog, name_box))
+        })
+        .ok_or("Nu a apărut fereastra de alegere a fișierului. Încărcați dvs.")?;
+        const FAILED: &str = "Nu pot completa fișierul. Alegeți-l dvs.";
+        let wanted = file.to_string_lossy().into_owned();
+        let text: Vec<u16> = wanted.encode_utf16().chain([0]).collect();
+        let mut now = vec![0u16; text.len() + 8];
+        let length = unsafe {
+            let mut result = 0usize;
+            SendMessageTimeoutW(
+                name_box, WM_SETTEXT, WPARAM(0), LPARAM(text.as_ptr() as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut result),
+            );
+            SendMessageTimeoutW(
+                name_box, WM_GETTEXT, WPARAM(now.len()), LPARAM(now.as_mut_ptr() as isize), SMTO_ABORTIFHUNG, 3000,
+                Some(&mut result),
+            );
+            result.min(now.len())
+        };
+        if String::from_utf16_lossy(&now[..length]) != wanted || !accept(window, dialog) {
+            return Err(FAILED.into());
+        }
+        Ok(())
+    }
+
+    /// Saves the window as a PNG, without whatever is on top of it.
+    pub fn screenshot(window: WindowId, file: &Path) -> Result<(), String> {
+        const FULL_CONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
+        let window = handle(window);
+        let (width, height, mut pixels) = unsafe {
+            let mut area = RECT::default();
+            GetWindowRect(window, &mut area).map_err(|e| e.to_string())?;
+            let (width, height) = (area.right - area.left, area.bottom - area.top);
+            if width <= 0 || height <= 0 {
+                return Err("Fereastra SIRAR nu este vizibilă.".into());
+            }
+            let screen = GetDC(None);
+            let memory = CreateCompatibleDC(Some(screen));
+            let bitmap = CreateCompatibleBitmap(screen, width, height);
+            let previous = SelectObject(memory, bitmap.into());
+            let drawn = PrintWindow(window, memory, FULL_CONTENT).as_bool();
+            SelectObject(memory, previous);
+            let mut info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut pixels = vec![0u8; (width * height * 4) as usize];
+            let lines = GetDIBits(
+                memory, bitmap, 0, height as u32, Some(pixels.as_mut_ptr().cast()), &mut info, DIB_RGB_COLORS,
+            );
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(memory);
+            ReleaseDC(None, screen);
+            if !drawn || lines != height {
+                return Err("Captura de ecran nu a reușit.".into());
+            }
+            (width as u32, height as u32, pixels)
+        };
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+            pixel[3] = 255;
+        }
+        let write = || -> Result<(), png::EncodingError> {
+            let mut encoder = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(file)?), width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.write_header()?.write_image_data(&pixels)
+        };
+        write().map_err(|e| format!("Captura de ecran nu a putut fi salvată: {e}"))
     }
 
     // Tauri's own show() would take the focus from SIRAR. It also remembers its own
@@ -272,6 +490,7 @@ mod platform {
                 automation_id: element.CachedAutomationId().map(|s| s.to_string()).unwrap_or_default(),
                 password: kind == Kind::Edit && password,
                 enabled: element.CachedIsEnabled().is_ok_and(|e| e.as_bool()),
+                focused: element.CachedHasKeyboardFocus().is_ok_and(|f| f.as_bool()),
                 value: String::new(),
             });
             // Fails when there are no children.
@@ -291,13 +510,17 @@ mod platform {
         }
     }
 
-    fn is_sirar(window: HWND) -> bool {
+    fn class(window: HWND) -> String {
+        let mut class = [0u16; 64];
+        let length = unsafe { GetClassNameW(window, &mut class) } as usize;
+        String::from_utf16_lossy(&class[..length])
+    }
+
+    fn is_sirar(window: HWND, wanted_class: &str) -> bool {
+        if class(window) != wanted_class {
+            return false;
+        }
         unsafe {
-            let mut class = [0u16; 64];
-            let length = GetClassNameW(window, &mut class) as usize;
-            if String::from_utf16_lossy(&class[..length]) != WINDOW_CLASS {
-                return false;
-            }
             let mut pid = 0;
             GetWindowThreadProcessId(window, Some(&mut pid));
             let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
@@ -319,4 +542,6 @@ mod platform {
     }
 }
 
-pub use platform::{Reader, beep, hide, in_front, show};
+pub use platform::{
+    Reader, beep, choose_file, confirm_print, dialog, front, hide, screenshot, show, windows,
+};

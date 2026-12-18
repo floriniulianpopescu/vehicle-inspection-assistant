@@ -9,14 +9,14 @@ use crate::screen::{Node, Screen, normalize};
 /// Words from SIRAR's own interface, without diacritics.
 const KNOWN: &str = "a adauga admis al alta an anuleaza auto autentificare autopropulsata \
     badge bun buletin camp capturi cauta categorie categoria ce certificat certificate cititi civ co cod \
-    coeficient compartiment confirmare conformitate constructive continua cu data date datele de deficiente \
+    coeficient compartiment confirmare conformitate conforme constructive continua cu data date datele de deficiente \
     destinatie din document durata echipament efectueaza emisii epuizarea este eticheta file fisier fiscal folie \
     folii foto frana franare frane gaz generale gnc gnl gpl hc identificare imprima in incarca incepe \
     identificarea indicatie informatii inregistrate inspector inapoi itp km lambda listing maxim mentiuni minim \
     minute motor masina necesar noxe nu numai numar numarul nume obd obligatoriu odometru opacitate operatiune \
     operatiuni pachete parola pas pasul pe pentru persoana poate poluare prenume print raport ramas \
-    realizarii respins rezultat rezultate salvat salvata salveaza sau selecteaza selectare serie serviciu si \
-    sirar sitp stationare statie sumar tehnic tehnice test timp tipareste tiparire tranzactie un unui urmator \
+    realizarii respins rezultat rezultate rezultatele salvat salvata salveaza sau selecteaza selectare serie serviciu si \
+    sirar sitp stationare statie sumar sunt tehnic tehnice test timp tipareste tiparire tranzactie un unui urmator \
     utilizator valabil valabilitate vehicul vehiculului vehiculul view vor window";
 
 pub fn mask(text: &str) -> String {

@@ -21,12 +21,16 @@ Development happens on Linux (Mint); the target is Windows station PCs.
      (brake coefficients, emission values) into the SIRAR fields.
    - It **never advances or saves**: no "Pasul următor", no "Salvează…", no final button.
      The inspector checks that the typed values match reality, then moves on.
-   - It never sets verdicts: Rezultat, the Conformitate dropdowns, deficiencies.
-   - Odometer: it may type **only "Indicație odometru"**. "Confirmare indicație odometru"
-     is always typed by the inspector (the deliberate second entry). Decided 2026-12-17, Q-024.
+   - It never sets verdicts (Rezultat, deficiencies), with one exception the owner asked for on
+     2026-12-18: "Rezultatele sunt conforme" for the brakes, only when the brake report says
+     "Admis" and both coefficients reach the printed minimum. Planned: compare with a list of
+     official limits from the owner and show a tip (A-14).
+   - Odometer: the inspector types "Indicație odometru" and the assistant copies it to
+     "Confirmare indicație odometru". Decided 2026-12-18, Q-035; replaces Q-024.
    - Login (asked for by the owner on 2026-12-18): on the inspector's key press the assistant
      fills the 4 login fields, presses "Autentificare", and picks the user and station
-     certificates with "Selectează". It presses no other button in SIRAR.
+     certificates with "Selectează". Elsewhere it presses
+     only "Tipărește raport ITP", the print buttons and "Încarcă".
    - Safeguards: show the source report next to the values it typed; type nothing if a
      value is unreadable or the report does not match the car (plate/date); only fill empty
      fields; keep a local log of what was read and typed.

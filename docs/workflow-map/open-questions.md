@@ -50,13 +50,15 @@ Status: **open**, **answered** (with source and date), **dropped**.
 - **Q-028** open — `Serii_diagnostic.txt` (5 MB, ~52 k lines since 2026-10-29) and `E:\Capturi SIRAR` keep VIN/CIV values and full-screen screenshots in plain text on the station PC. Retention? (GDPR, links Q-007)
 
 ## New (2026-12-18, from the owner's walkthrough, `flows/F02-assisted-flow.md`)
-- **Q-034** open — Auto-selecting "Rezultatele sunt conforme" is a verdict, which the current rules forbid. Who declares it, and what happens when a value is out of limits?
-- **Q-035** open — Reopens Q-024: Tab should copy the odometer into the confirmation box `[verbal]` 2026-12-18, but on 2026-12-17 the decision was that the inspector always types it.
-- **Q-036** open — Matching the photo folder to the car: what do the report PNGs contain (VIN, plate, odometer, date)? Which root folder: `E:\Poze\folder poze ecoelectro` or `Desktop\noxe frane`?
-- **Q-037** open — Can SIRAR be open in several windows at once? Sources disagree: `[recording]` one window, `[verbal]` several.
-- **Q-038** open — With overlapping cars, does each inspector inspect their own car and use their own login? (links Q-006, Q-017)
-- **Q-039** open — Filling in CIV/VIN needs both kept in full on the PC until the ITP is saved (today only the last 6 characters of the VIN). Accepted? For how long? (GDPR, links Q-028)
-- **Q-040** open — Printing: which printer, how many copies, special paper for the certificate, what to do when it fails?
-- **Q-041** open — Which file goes to which upload slot, and what if one is missing?
-- **Q-042** open — After the ITP: rename the files, the folder, or both, and to what exactly?
+- **Q-034** answered 2026-12-18 — the assistant selects it; the inspector checks and presses next `[verbal]`. Built to select it only when the report itself says "Admis" and both coefficients reach the printed minimum. The owner will give a list of official values later → A-14. Original question: Auto-selecting "Rezultatele sunt conforme" is a verdict, which the current rules forbid. Who declares it, and what happens when a value is out of limits?
+- **Q-035** answered 2026-12-18 — copy it `[verbal]`. Original question: Reopens Q-024: Tab should copy the odometer into the confirmation box `[verbal]` 2026-12-18, but on 2026-12-17 the decision was that the inspector always types it.
+- **Q-036** answered 2026-12-18 — match by km; the root folder is chosen in the app `[verbal]`. Reports hold plate, km, date, result; the diagnosis report holds VIN and km `[screenshot]` — high. Original question: Matching the photo folder to the car: what do the report PNGs contain (VIN, plate, odometer, date)? Which root folder: `E:\Poze\folder poze ecoelectro` or `Desktop\noxe frane`?
+- **Q-037** answered 2026-12-18 — yes, several windows; follow all, act only in the active one `[verbal]` — medium. Original question: Can SIRAR be open in several windows at once? Sources disagree: `[recording]` one window, `[verbal]` several.
+- **Q-038** answered 2026-12-18 — yes, several inspectors, each verifying cars under their own login `[verbal]`. Original question: With overlapping cars, does each inspector inspect their own car and use their own login? (links Q-006, Q-017)
+- **Q-039** answered 2026-12-18 — keep them in a database `[verbal]`. Built: encrypted per Windows user, forgotten when the ITP is saved, unfinished cars after 30 days. Original question: Filling in CIV/VIN needs both kept in full on the PC until the ITP is saved (today only the last 6 characters of the VIN). Accepted? For how long? (GDPR, links Q-028)
+- **Q-040** answered 2026-12-18 — "just print it" `[verbal]`: default printer, once, no automatic retry. Original question: Printing: which printer, how many copies, special paper for the certificate, what to do when it fails?
+- **Q-041** answered 2026-12-18 — proposal accepted `[verbal]`: by file name for photos, by content for reports; a missing one is left empty with a warning. Original question: Which file goes to which upload slot, and what if one is missing?
+- **Q-042** answered 2026-12-18 — the files: `CODE (1).jpg`, `CODE (2).jpg`… `[verbal]`. Original question: After the ITP: rename the files, the folder, or both, and to what exactly?
 - **Q-043** open — Does the login built on 2026-12-18 work on the real SIRAR? Everything else uses the same technique (links Q-022).
+- **Q-044** open — Samples still needed: diesel (opacimeter) and GPL reports. Diesel values are not filled in until then.
+- **Q-045** open — Should the emissions result also be set to "Rezultatele sunt conforme"? Only the brakes were asked for.

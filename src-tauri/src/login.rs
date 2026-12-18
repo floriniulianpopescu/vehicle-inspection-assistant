@@ -10,7 +10,7 @@ const BUTTON: i32 = 50000;
 /// Control types that are a whole row of a list: list item, radio button, tree item, data item.
 const ROWS: [i32; 4] = [50007, 50013, 50024, 50029];
 
-/// The only buttons the assistant may ever press in SIRAR, without diacritics.
+/// The buttons pressed during a login, without diacritics.
 pub const SUBMIT: &str = "autentificare";
 pub const CONFIRM: &str = "selecteaza";
 
@@ -167,7 +167,7 @@ fn matching_rows(nodes: &[Node], from: usize, wanted: &str) -> Vec<usize> {
     rows
 }
 
-fn only_button(nodes: &[Node], name: &str) -> Option<usize> {
+pub fn only_button(nodes: &[Node], name: &str) -> Option<usize> {
     let mut found =
         nodes.iter().enumerate().filter(|(_, n)| n.control_type == BUTTON && normalize(&n.name) == name);
     let first = found.next()?.0;

@@ -22,7 +22,8 @@ pub struct Node {
     pub automation_id: String,
     pub password: bool,
     pub enabled: bool,
-    /// Only filled for text boxes that are not passwords, and never on login screens.
+    pub focused: bool,
+    /// Only filled for text and choice boxes that are not passwords, and never on login screens.
     pub value: String,
 }
 
@@ -127,6 +128,12 @@ pub fn labelled_boxes(nodes: &[Node]) -> Vec<(usize, String)> {
     boxes
 }
 
+/// What is typed in the "Serie CIV" box.
+pub fn civ(nodes: &[Node]) -> Option<String> {
+    let (index, _) = labelled_boxes(nodes).into_iter().find(|(_, label)| label.contains("serie civ"))?;
+    Some(clean(&nodes[index].value)).filter(|civ| civ.len() >= 5)
+}
+
 /// The chassis number on screen: the "Număr identificare" box if it has one,
 /// otherwise a VIN shown as text, but only if there is exactly one.
 pub fn chassis_number(nodes: &[Node]) -> Option<String> {
@@ -147,7 +154,8 @@ pub fn chassis_number(nodes: &[Node]) -> Option<String> {
     if vins.len() == 1 { vins.pop() } else { None }
 }
 
-fn clean(text: &str) -> String {
+/// CIV and chassis numbers as they are compared: capitals and digits only.
+pub fn clean(text: &str) -> String {
     text.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_uppercase()
 }
 
@@ -170,6 +178,7 @@ pub mod tests {
             automation_id: String::new(),
             password: false,
             enabled: true,
+            focused: false,
             value: value.into(),
         }
     }

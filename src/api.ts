@@ -6,7 +6,6 @@ export type Car = {
   label: string;
   chassisEnd: string | null;
   readyAt: number;
-  alerted: boolean;
   doneAt: number | null;
 };
 
@@ -24,7 +23,9 @@ export type Profile = {
 export type View = {
   cars: Car[];
   profiles: Profile[];
-  login: { running: boolean; failed: boolean; text: string } | null;
+  note: { running: boolean; failed: boolean; text: string } | null;
+  photosRoot: string | null;
+  photos: { today: string | null; cars: number; problem: string | null };
   blockedKeys: string[];
   status: "paused" | "notRunning" | "reading" | "unreadable";
   watching: boolean;
@@ -45,6 +46,7 @@ export const api = {
   saveProfile: (profile: Profile, password: string, stationPassword: string) =>
     invoke<View>("save_profile", { profile, password, stationPassword }),
   deleteProfile: (id: number) => invoke<View>("delete_profile", { id }),
+  choosePhotosRoot: () => invoke<View>("choose_photos_root"),
   login: (id: number) => invoke<View>("run_login", { id }),
   onState: (handler: (view: View) => void) => listen<View>("state", (e) => handler(e.payload)),
 };

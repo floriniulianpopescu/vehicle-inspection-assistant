@@ -26,7 +26,8 @@ function readKey(e: KeyboardEvent): string | null {
 
 const BOX = "w-full rounded border border-slate-300 bg-white px-2 py-1";
 
-export function Configure({ profiles, onChange }: { profiles: Profile[]; onChange: (view: View) => void }) {
+export function Configure({ view, onChange }: { view: View; onChange: (view: View) => void }) {
+  const { profiles, photos, photosRoot } = view;
   const [draft, setDraft] = useState<Profile | null>(null);
   const [password, setPassword] = useState("");
   const [stationPassword, setStationPassword] = useState("");
@@ -78,6 +79,38 @@ export function Configure({ profiles, onChange }: { profiles: Profile[]; onChang
         >
           Adaugă buton
         </button>
+
+        <h2 className="mt-3 font-semibold">Dosarul cu poze</h2>
+        <p className="text-xs break-all text-slate-600">
+          {photosRoot ?? "Alegeți dosarul principal, cel care conține anii, lunile sau zilele."}
+        </p>
+        {photosRoot && (
+          <p className="text-xs break-all text-slate-600">
+            {photos.today
+              ? `Azi: ${photos.today} (${photos.cars} ${photos.cars === 1 ? "mașină" : "mașini"} cu rapoarte citite)`
+              : "Nu găsesc încă dosarul zilei de azi."}
+          </p>
+        )}
+        {photos.problem && <p className="rounded bg-amber-100 px-2 py-1 text-xs text-amber-900">{photos.problem}</p>}
+        <button
+          className="rounded border border-slate-300 bg-white px-2.5 py-1.5 hover:bg-slate-100"
+          onClick={() =>
+            void api.choosePhotosRoot().then(
+              (next) => {
+                onChange(next);
+                setError(null);
+              },
+              (e) => setError(String(e)),
+            )
+          }
+        >
+          {photosRoot ? "Schimbă dosarul" : "Alege dosarul"}
+        </button>
+        {error && (
+          <p role="alert" className="rounded bg-red-100 px-2 py-1 text-xs text-red-800">
+            {error}
+          </p>
+        )}
       </section>
     );
   }
