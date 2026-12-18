@@ -83,6 +83,7 @@ Password boxes are never read at all.
 The same file holds the **history**, in the table `history`: CIV, VIN, when the Identificare and the
 ITP were saved, and the transaction code of every car. Also encrypted, kept for good, and not shown in
 the window.
+To read it: `bun tools/show-cars.ts`, as the same Windows user on the same PC.
 
 `settings.json`, in the same folder: the login buttons, without passwords. Passwords are in
 Windows Credential Manager under `VehicleInspectionAssistant`. As with the old scripts,
