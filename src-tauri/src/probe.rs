@@ -17,6 +17,10 @@ const KNOWN: &str = "a adauga admis al alta an anuleaza auto autentificare autop
     operatiuni pachete parola pas pasul pe pentru persoana poate poluare prima primei norma norme clasa prenume print raport ramas \
     realizarii respins rezultat rezultate rezultatele salvat salvata salveaza sau selecteaza selectare serie serviciu si \
     sirar sitp stationare statie sumar sunt tehnic tehnice test timp tipareste tiparire tranzactie un unui urmator \
+    λ accelerat mers incet gol ralanti relanti normal gaze precedent precedenta anterior anterioara ultima ultimei \
+    suplimentara suplimentar captura lipsa fotografie obligatorie zona finala ansamblu ecuson vizibil acest camp culoare \
+    inregistrare vizualizeaza previzualizare inlocuieste benzina motorina diesel starea stare martor mil citire coduri \
+    marca model masa europeana nationala \
     renunta emitent subiect pagina elemente filtre sterge inchide descarca introdusa valida invalida rapoarte \
     efectuati alta incarcare asteptati vizualizare salvare eroare \
     utilizator valabil valabilitate vehicul vehiculului vehiculul view vor window";

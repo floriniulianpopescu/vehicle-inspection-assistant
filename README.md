@@ -41,9 +41,9 @@ unclear it leaves it to the inspector and says so. It sends nothing over the net
 
 Not read yet: diesel (opacimeter) reports. **Oprește** pauses everything except the login keys.
 
-**First tried on the real SIRAR on 2026-12-18.** Login, the certificate lists and the search are
-readable through UI Automation (Q-022). The labels of the later screens still come from
-screenshots.
+**First tried on the real SIRAR on 2026-12-18.** Every screen of the flow is readable
+through UI Automation (Q-022), and the code follows the structure reports from that day. Filling in
+the ITP steps has not been confirmed on the station yet.
 
 ## First test on the station PC
 

@@ -17,7 +17,8 @@ use crate::screen::{Node, Process, Screen, civ_text, clean, labelled_boxes, norm
 const BUTTON: i32 = 50000;
 const COMBO_BOX: i32 = 50003;
 const PROGRESS_BAR: i32 = 50012;
-const DOCUMENT: i32 = 50030;
+const LIST: i32 = 50008;
+const LIST_ITEM: i32 = 50007;
 pub const OPEN_REPORT: &str = "tipareste raport itp";
 pub const UPLOAD: &str = "incarca";
 pub const PRINT: [&str; 6] = ["print", "tipareste", "imprima", "printeaza", "imprimare", "tiparire"];
@@ -61,8 +62,6 @@ pub struct Operation {
     /// Why there is no folder, once it was looked for.
     pub no_folder: Option<String>,
     pub facts: Facts,
-    /// How many times the answer was on the page before its list was opened.
-    conform_seen: usize,
     preview: Preview,
     copied_km: Option<String>,
     last_vin_box: String,
@@ -73,7 +72,6 @@ pub struct Operation {
 #[derive(Debug, Default)]
 struct Preview {
     nodes: usize,
-    unchanged: u32,
     reads: u32,
 }
 
@@ -183,12 +181,8 @@ fn printing(nodes: &[Node], names: &[String], op: &mut Operation) -> Option<Acti
     let preview = &mut op.preview;
     preview.reads += 1;
     let busy = nodes.iter().any(|n| n.control_type == PROGRESS_BAR);
-    let still = preview.nodes == nodes.len() && !busy && button.is_some_and(|i| nodes[i].enabled);
-    preview.unchanged = if still { preview.unchanged + 1 } else { 0 };
-    preview.nodes = nodes.len();
-    // With the PDF visible, one more look is enough. If it is not exposed, wait longer.
-    let enough = if pdf(nodes).is_some() { 1 } else { PREVIEW_UNCHANGED };
-    if preview.unchanged >= enough {
+    let still = std::mem::replace(&mut preview.nodes, nodes.len()) == nodes.len();
+    if loaded(nodes) && still && !busy && button.is_some_and(|i| nodes[i].enabled) {
         op.once(what);
         op.preview = Preview::default();
         return button.map(|index| Action::Press { index, then: Then::Print });
@@ -198,31 +192,19 @@ fn printing(nodes: &[Node], names: &[String], op: &mut Operation) -> Option<Acti
 }
 
 /// Counted in looks at the page, which are at least half a second apart.
-const PREVIEW_UNCHANGED: u32 = 4;
 const PREVIEW_READS: u32 = 60;
 
-/// The loaded PDF: a document with content inside SIRAR's own document.
-fn pdf(nodes: &[Node]) -> Option<usize> {
-    let page = nodes.iter().position(|n| n.control_type == DOCUMENT)?;
-    (page + 1..nodes.len()).find(|i| {
-        nodes[*i].control_type == DOCUMENT && nodes.get(i + 1).is_some_and(|n| n.depth > nodes[*i].depth)
-    })
+/// SIRAR shows documents with pdf.js, whose ids are fixed. The viewer gets its pages only
+/// once the document is loaded.
+fn loaded(nodes: &[Node]) -> bool {
+    nodes.windows(2).any(|n| n[0].automation_id == "viewerContainer" && n[1].depth > n[0].depth)
 }
 
-/// SIRAR's print button, or the one of the PDF viewer if that is the only one.
 fn print_button(nodes: &[Node], names: &[String]) -> Option<usize> {
-    let all: Vec<usize> = (0..nodes.len())
-        .filter(|i| nodes[*i].control_type == BUTTON && PRINT.contains(&names[*i].as_str()))
-        .collect();
-    let viewer = pdf(nodes).map(|start| {
-        let end = (start + 1..nodes.len()).find(|i| nodes[*i].depth <= nodes[start].depth).unwrap_or(nodes.len());
-        start..end
-    });
-    let own: Vec<usize> = all.iter().copied().filter(|i| !viewer.as_ref().is_some_and(|v| v.contains(i))).collect();
-    match (&own[..], &all[..]) {
-        ([one], _) | ([], [one]) => Some(*one),
-        _ => None,
-    }
+    let mut found = (0..nodes.len())
+        .filter(|i| nodes[*i].control_type == BUTTON && nodes[*i].automation_id == "printButton")
+        .filter(|i| PRINT.contains(&names[*i].as_str()));
+    found.next().filter(|_| found.next().is_none())
 }
 
 fn after_itp(nodes: &[Node], names: &[String], selected: Option<&str>, op: &mut Operation) -> Option<Action> {
@@ -257,9 +239,12 @@ fn transaction_code(names: &[String]) -> Option<String> {
 }
 
 fn odometer(nodes: &[Node], boxes: &[(usize, String)], op: &mut Operation) -> Option<Action> {
-    let confirms = |label: &str| label.contains("confirm");
+    // Before these two there is one more: "Indicație odometru" at the previous ITP.
     let find = |second: bool| {
-        boxes.iter().find(|(_, l)| l.contains("odometru") && confirms(l) == second).map(|b| b.0)
+        let fits = |l: &str| {
+            l.contains("odometru") && !l.contains(" itp") && !l.contains("preceden") && l.contains("confirm") == second
+        };
+        boxes.iter().find(|(_, l)| fits(l)).map(|b| b.0)
     };
     let first = find(false)?;
     let typed = nodes[first].value.trim();
@@ -300,6 +285,20 @@ fn measurements(nodes: &[Node], names: &[String], boxes: &[(usize, String)], op:
             && op.once(&format!("value {index} {label}"))
         {
             return Some(Action::Write { index: *index, text });
+        }
+    }
+    for (index, label) in boxes {
+        let ours = label.contains("fran") || symbol(label).is_some();
+        if ours
+            && nodes[*index].value.trim().is_empty()
+            && value_for(label, boxes, &folder).is_none()
+            && op.once(&format!("missing {label}"))
+        {
+            return Some(Action::Tell(if symbol(label) == Some("opacitate") {
+                "Rapoartele diesel nu se citesc încă. Completați opacitatea dvs.".into()
+            } else {
+                format!("Nu am o valoare pentru „{}”. Completați dvs.", nodes[*index].name)
+            }));
         }
     }
     for what in [Section::Brakes, Section::Emissions] {
@@ -452,39 +451,20 @@ fn conform(
     if op.did(&chose) {
         return None;
     }
-    let is_choice = |i: &usize| nodes[*i].control_type == COMBO_BOX;
     let end = boxes.iter().map(|b| b.0).find(|i| *i > last).unwrap_or(nodes.len());
-    let combo = (last..end).find(is_choice)?;
-    let inside = combo + 1
-        ..(combo + 1..nodes.len()).find(|i| nodes[*i].depth <= nodes[combo].depth).unwrap_or(nodes.len());
-    let matching = |range: std::ops::Range<usize>| -> Vec<usize> { range.filter(|i| names[*i] == CONFORM).collect() };
-
-    // Never replaces a choice. It may be shown as the value, the name or a text inside;
-    // a list with all its options inside holds both answers.
-    let shown = normalize(&nodes[combo].value);
-    let answers = [CONFORM, "rezultatele nu sunt conforme"].map(|a| names[inside.clone()].iter().any(|n| n == a));
-    let chosen = !(shown.is_empty() || ["selecta", "alege"].iter().any(|w| shown.contains(w)))
-        || names[combo].contains("sunt conforme")
-        || answers[0] != answers[1];
-    if chosen && !op.did(&opened) {
+    let combo = (last..end).find(|i| nodes[*i].control_type == COMBO_BOX && names[*i].contains("conformitate"))?;
+    let inside = |outer: usize| {
+        outer + 1..(outer + 1..nodes.len()).find(|i| nodes[*i].depth <= nodes[outer].depth).unwrap_or(nodes.len())
+    };
+    // Never replaces a choice. It is both the value and a text inside.
+    if !nodes[combo].value.trim().is_empty() || inside(combo).any(|i| names[i].contains("conforme")) {
         return None;
     }
-    let mut found = matching(inside);
-    if found.is_empty() && op.did(&opened) {
-        // The list opened elsewhere on the page. What was there before is not part of it,
-        // such as the answer already shown for the brakes.
-        found = matching(0..nodes.len()).split_off(op.conform_seen.min(matching(0..nodes.len()).len()));
-    }
-    match found[..] {
-        [] => op.once(&opened).then(|| {
-            op.conform_seen = matching(0..nodes.len()).len();
-            Action::Open { index: combo }
-        }),
-        // A list item and the text inside it count once.
-        [index, ..] if found.iter().all(|i| *i == index || nodes[*i].depth > nodes[index].depth) => {
-            op.once(&chose).then(|| Action::Choose { index, what: what.name() })
-        }
-        _ => op.once(&chose).then(|| Action::Tell(format!("{}: alegeți conformitatea dvs.", what.name()))),
+    // The open list is elsewhere on the page, with the same name as its box.
+    let list = (0..nodes.len()).find(|i| nodes[*i].control_type == LIST && names[*i] == names[combo]);
+    match list.and_then(|l| inside(l).find(|i| nodes[*i].control_type == LIST_ITEM && names[*i] == CONFORM)) {
+        Some(index) => op.once(&chose).then(|| Action::Choose { index, what: what.name() }),
+        None => op.once(&opened).then_some(Action::Open { index: combo }),
     }
 }
 
@@ -549,6 +529,9 @@ fn symbol(label: &str) -> Option<&'static str> {
         return Some("opacitate");
     }
     let words: Vec<&str> = label.split(|c: char| !c.is_alphanumeric()).collect();
+    if words.contains(&"λ") {
+        return Some("lambda");
+    }
     ["lambda", "hc", "co"].into_iter().find(|s| words.contains(s))
 }
 
@@ -567,24 +550,32 @@ fn speed(label: &str, boxes: &[(usize, String)]) -> Option<Speed> {
     if has(&["gol", "ralanti"]) {
         return Some(Speed::Idle);
     }
-    // CO is asked for at both speeds, so without one in the label it is not clear.
+    // CO is asked for at both speeds: the box next to the "accelerat" one is for idle.
     // Lambda and HC count at high idle (RNTR 1, annex 13).
     let alike = |other: &str| symbol(other) == symbol(label) && folders::alternative(other) == folders::alternative(label);
-    let alone = boxes.iter().filter(|(_, l)| alike(l)).count() == 1;
-    (symbol(label) != Some("co") && alone).then_some(Speed::High)
+    let same: Vec<&str> = boxes.iter().map(|(_, l)| l.as_str()).filter(|l| alike(l)).collect();
+    match (symbol(label), &same[..]) {
+        (Some("co"), [a, b]) if a.contains("accelerat") != b.contains("accelerat") => Some(Speed::Idle),
+        (Some("co"), _) => None,
+        (_, [_]) => Some(Speed::High),
+        _ => None,
+    }
 }
 
 fn uploads(nodes: &[Node], names: &[String], op: &mut Operation) -> Option<Action> {
     let buttons: Vec<usize> = (0..nodes.len()).filter(|i| nodes[*i].control_type == BUTTON && names[*i] == UPLOAD).collect();
-    if buttons.is_empty() {
+    // While a picture is being sent, the next one waits.
+    if buttons.is_empty() || nodes.iter().any(|n| n.control_type == PROGRESS_BAR) {
         return None;
     }
     let Some(folder) = op.folder.clone() else { return op.tell_no_folder() };
     let mut from = 0;
     for button in buttons {
-        // The title of a slot is among the last few texts before its button.
+        // The title of a slot is "Captură foto ...", or else among the last few texts before
+        // its button.
         let texts: Vec<&str> = names[from..button].iter().map(String::as_str).filter(|n| !n.is_empty()).collect();
-        let title = texts[texts.len().saturating_sub(4)..].join(" ");
+        let titled = texts.iter().rev().find(|t| t.split(' ').skip(1).any(|w| w == "foto") && !t.starts_with("capturi"));
+        let title = titled.map_or_else(|| texts[texts.len().saturating_sub(4)..].join(" "), |t| t.to_string());
         from = button + 1;
         let Some(slot) = folders::slot(&title) else { continue };
         if slot == Slot::Diagnosis || !nodes[button].enabled || !op.once(&format!("upload {slot:?}")) {
@@ -672,21 +663,38 @@ mod tests {
         Some(Action::Press { index, then: Then::Print })
     }
 
+    fn with_id(id: &str, node: Node) -> Node {
+        Node { automation_id: id.into(), ..node }
+    }
+    /// A document pop-up, as SIRAR shows it.
+    fn viewer(title: &str) -> Vec<Node> {
+        let deep = |depth: usize, node: Node| Node { depth, ..node };
+        vec![
+            at(50032, ""),
+            deep(1, at(50020, title)),
+            deep(1, at(50026, "Print")),
+            deep(2, with_id("printButton", button("Print"))),
+            deep(1, with_id("viewerContainer", at(50026, ""))),
+            deep(2, at(50026, "Page 1")),
+            deep(1, button("Efectuează ITP")),
+        ]
+    }
+
     #[test]
     fn prints_each_document_once() {
         let mut op = Operation::default();
         let saved = [at(50020, "Identificare salvată"), button("Tipărește raport ITP"), button("Efectuează ITP")];
         assert_eq!(next(&saved, None, &mut op, &[]), Some(Action::Press { index: 1, then: Then::Nothing }));
         assert_eq!(next(&saved, None, &mut op, &[]), None);
-        let report = [at(50020, "Raport ITP"), button("Print"), button("Efectuează ITP")];
-        assert_eq!(looks(&report, &mut op), (PREVIEW_UNCHANGED + 1, print(1)));
+        let report = viewer("Raport ITP");
+        assert_eq!(looks(&report, &mut op), (2, print(3)));
         assert_eq!(looks(&report, &mut op).1, None);
         // Opened by the inspector, e.g. from the history: not ours to print.
-        let certificate = [at(50020, "Certificat ITP"), button("Print")];
+        let certificate = viewer("Certificat ITP");
         assert_eq!(looks(&report, &mut Operation::default()).1, None);
         assert_eq!(looks(&certificate, &mut op).1, None);
         op.itp_saved = true;
-        assert_eq!(looks(&certificate, &mut op).1, print(1));
+        assert_eq!(looks(&certificate, &mut op).1, print(3));
     }
 
     #[test]
@@ -696,35 +704,28 @@ mod tests {
             op.once("open report");
             op
         };
-        let deep = |depth: usize, node: Node| Node { depth, ..node };
-        let empty = vec![at(DOCUMENT, "SIRAR"), deep(1, at(50020, "Raport ITP")), deep(1, button("Print"))];
-        let mut loading = empty.clone();
-        loading.push(deep(1, at(PROGRESS_BAR, "")));
-        let mut loaded = empty.clone();
-        // The PDF viewer has a print button of its own.
-        loaded.extend([deep(1, at(DOCUMENT, "")), deep(2, button("Print")), deep(2, at(50020, "x"))]);
+        // While loading the viewer has no pages, and the button is already there.
+        let mut loading = viewer("Raport ITP");
+        loading.remove(5);
+        let full = viewer("Raport ITP");
+        let mut busy = full.clone();
+        busy.push(at(PROGRESS_BAR, ""));
 
         let mut op = opened();
-        for page in [&empty, &loading, &loading, &loading, &loading, &loading, &loading, &empty, &loaded] {
+        for page in [&loading, &loading, &loading, &loading, &busy, &busy, &full] {
             assert_eq!(next(page, None, &mut op, &[]), None);
         }
-        assert_eq!(next(&loaded, None, &mut op, &[]), print(2));
+        assert_eq!(next(&full, None, &mut op, &[]), print(3));
 
         // Never loads, or the button stays disabled: says so once.
-        let mut disabled = empty.clone();
-        disabled[2].enabled = false;
+        let mut disabled = full.clone();
+        disabled[3].enabled = false;
         for page in [&loading, &disabled] {
             let mut op = opened();
             let (count, action) = looks(page, &mut op);
             assert!(count == PREVIEW_READS && matches!(action, Some(Action::Tell(_))));
             assert_eq!(looks(page, &mut op).1, None);
         }
-        // Only the viewer's button, then two that cannot be told apart.
-        loaded.remove(2);
-        assert_eq!(looks(&loaded, &mut opened()).1, print(3));
-        loaded.insert(1, deep(1, button("Print")));
-        loaded.insert(1, deep(1, button("Tipărește")));
-        assert!(matches!(looks(&loaded, &mut opened()).1, Some(Action::Tell(_))));
     }
 
     #[test]
@@ -741,6 +742,20 @@ mod tests {
         // Corrected afterwards; but something typed by the inspector stays.
         assert_eq!(next(&page("56105", "56104", false), None, &mut op, &[]), write(1, "56105"));
         assert_eq!(next(&page("56106", "77", false), None, &mut op, &[]), None);
+        // The reading of the previous ITP comes first and is never used.
+        let real = |km: &str| {
+            vec![
+                edit("Indicație odometru la ITP precedentă", "40000"),
+                edit("Data ultimei inspecții", "01.02.2025"),
+                edit("Indicație odometru", km),
+                edit("Confirmare indicație odometru", ""),
+            ]
+        };
+        let mut op = Operation::default();
+        assert_eq!(next(&real(""), None, &mut op, &[]), None);
+        assert_eq!(op.km, None);
+        assert_eq!(next(&real("56104"), None, &mut op, &[]), write(3, "56104"));
+        assert_eq!(op.km, Some(56104));
         // Other ways to write it, and a page where the second box cannot be read.
         let mut op = Operation::default();
         next(&[edit("Indicație odometru (km) *", "156.104")], None, &mut op, &[]);
@@ -763,22 +778,30 @@ mod tests {
     }
 
     fn step2(values: [&str; 6], brakes: &str, emissions: &str) -> Vec<Node> {
-        let combo = |chosen: &str| Node { value: chosen.into(), ..at(COMBO_BOX, "Conformitate") };
+        let combo = |name: &str, chosen: &str| Node { value: chosen.into(), ..at(COMBO_BOX, name) };
         vec![
             edit("Coeficient frână de serviciu", values[0]),
             edit("Coeficient frână de staționare", values[1]),
-            combo(brakes),
+            combo(BRAKES, brakes),
             edit("CO la mers în gol (%)", values[2]),
             edit("CO la mers în gol accelerat (%)", values[3]),
             edit("Lambda", values[4]),
             edit("HC", values[5]),
-            combo(emissions),
+            combo(EMISSIONS, emissions),
         ]
     }
     const FULL: [&str; 6] = ["62.5", "34.1", "0.02", "0.01", "1.014", "3"];
+    const BRAKES: &str = "Conformitate rezultate frâne";
+    const EMISSIONS: &str = "Conformitate rezultate emisii";
     const YES: &str = "Rezultatele sunt conforme";
     const NO: &str = "Rezultatele nu sunt conforme";
 
+    /// The page with one of its lists open.
+    fn open_list(mut page: Vec<Node>, name: &str) -> Vec<Node> {
+        let item = |name: &str| Node { depth: 1, ..at(LIST_ITEM, name) };
+        page.extend([at(LIST, name), item(YES), item(NO)]);
+        page
+    }
     fn choose(index: usize, what: &'static str) -> Option<Action> {
         Some(Action::Choose { index, what })
     }
@@ -800,14 +823,9 @@ mod tests {
             values[i] = text;
         }
         assert_eq!(next(&step2(FULL, "", ""), None, &mut op, &[]), Some(Action::Open { index: 2 }));
-        let list = |brakes: &str, emissions: &str| {
-            let mut page = step2(FULL, brakes, emissions);
-            page.extend([at(50007, YES), at(50007, NO)]);
-            page
-        };
-        assert_eq!(next(&list("", ""), None, &mut op, &[]), choose(8, "Frâne"));
+        assert_eq!(next(&open_list(step2(FULL, "", ""), BRAKES), None, &mut op, &[]), choose(9, "Frâne"));
         assert_eq!(next(&step2(FULL, YES, ""), None, &mut op, &[]), Some(Action::Open { index: 7 }));
-        assert_eq!(next(&list(YES, ""), None, &mut op, &[]), choose(8, "Emisii"));
+        assert_eq!(next(&open_list(step2(FULL, YES, ""), EMISSIONS), None, &mut op, &[]), choose(9, "Emisii"));
         assert_eq!(next(&step2(FULL, YES, YES), None, &mut op, &[]), None);
     }
 
@@ -817,10 +835,11 @@ mod tests {
         let mut op = ready();
         op.once("chose Brakes");
         let mut page = step2(FULL, YES, "");
-        page.insert(3, at(50020, YES));
+        page.insert(3, Node { depth: 1, ..at(50020, YES) });
         assert_eq!(next(&page, None, &mut op, &[]), Some(Action::Open { index: 8 }));
-        page.extend([at(50007, YES), at(50007, NO)]);
-        assert_eq!(next(&page, None, &mut op, &[]), choose(9, "Emisii"));
+        // The other list, still closing.
+        assert_eq!(next(&open_list(page.clone(), BRAKES), None, &mut op, &[]), None);
+        assert_eq!(next(&open_list(page, EMISSIONS), None, &mut op, &[]), choose(10, "Emisii"));
     }
 
     fn refused(op: &mut Operation, values: [&str; 6]) -> String {
@@ -833,7 +852,7 @@ mod tests {
         // Admis on the report, with its printed minimum of 50%, but 58% is needed.
         let mut op = ready();
         op.folder.as_mut().unwrap().reports[0].1.service = Some(("55".into(), Some(50.)));
-        op.facts = Facts { category: Some("M1".into()), registered: chrono::NaiveDate::from_ymd_opt(2015, 1, 1), euro: None };
+        op.facts = Facts { category: Some("M1".into()), registered: chrono::NaiveDate::from_ymd_opt(2015, 1, 1), euro: None, built: None };
         let values = ["55", "34.1", "0.02", "0.01", "1.014", "3"];
         assert!(refused(&mut op, values).contains("minim 58%"));
         // The emissions are judged on their own.
@@ -882,6 +901,11 @@ mod tests {
         assert_eq!(value_for("coeficient de opacitate", &one, &f), None);
         assert_eq!(value_for("lambda gpl", &one, &f), None);
         assert_eq!(value_for("co2", &one, &f), None);
+        // The labels as SIRAR writes them.
+        let real = ["co/cor mers x", "co/cor mers accelerat", "λ", "hc mers accelerat"];
+        let boxes: Vec<(usize, String)> = real.iter().map(|l| (0, l.to_string())).collect();
+        let values = real.map(|l| value_for(l, &boxes, &complete()));
+        assert_eq!(values.map(Option::unwrap), ["0.02", "0.01", "1.014", "3"]);
     }
 
     #[test]
@@ -899,6 +923,37 @@ mod tests {
         assert_eq!(next(&page, None, &mut op, &[]), Some(Action::Press { index: 2, then: Then::Upload("f.png".into()) }));
         assert!(matches!(next(&page, None, &mut op, &[]), Some(Action::Tell(_))));
         assert_eq!(next(&page, None, &mut op, &[]), None);
+    }
+
+    #[test]
+    fn finds_the_slots_as_sirar_shows_them() {
+        let text = |t: &str| at(50020, t);
+        let mut page = vec![text("Capturi foto vehicul"), text("Captură foto odometru"), text("Fotografie obligatorie")];
+        // Already uploaded: other buttons.
+        page.extend([button("Vizualizare"), button("Șterge"), text("Captură foto suplimentară 1"), button("Încarcă")]);
+        page.extend([text("Lipsă fotografie"), text("Capturi foto listing"), text("Captură foto listing frânare")]);
+        page.extend([text("Fotografie obligatorie"), button("Încarcă"), text("Lipsă fotografie")]);
+        page.extend([text("Captură foto listing poluare altele"), button("Încarcă")]);
+        let mut op = ready();
+        let mut busy = page.clone();
+        busy.push(at(PROGRESS_BAR, ""));
+        assert_eq!(next(&busy, None, &mut op, &[]), None);
+        assert_eq!(next(&page, None, &mut op, &[]), Some(Action::Press { index: 11, then: Then::Upload("f.png".into()) }));
+        assert_eq!(next(&page, None, &mut op, &[]), None);
+    }
+
+    #[test]
+    fn says_which_value_is_missing() {
+        let mut op = Operation { folder: Some(folder("Admis")), ..Default::default() };
+        let page = step2(["62.5", "34.1", "0.02", "0.01", "1.014", ""], YES, "");
+        assert!(matches!(next(&page, None, &mut op, &[]), Some(Action::Tell(t)) if t.contains("„HC”")));
+        assert_eq!(next(&page, None, &mut op, &[]), None);
+        let diesel = [
+            edit("Coeficient frână de serviciu", "62.5"),
+            edit("Coeficient frână de staționare", "34.1"),
+            edit("Coeficient de opacitate", ""),
+        ];
+        assert!(matches!(next(&diesel, None, &mut op, &[]), Some(Action::Tell(t)) if t.contains("diesel")));
     }
 
     #[test]

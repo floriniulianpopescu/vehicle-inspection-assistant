@@ -113,20 +113,14 @@ pub enum Process {
     Itp,
 }
 
-/// Which operation a page belongs to, if it says so: the search by its title, the later
-/// pages by their own texts.
+/// Which operation a page belongs to. Every page of an operation has its name as title.
 pub fn process(screen: &Screen, nodes: &[Node]) -> Option<Process> {
-    let has = |fits: &dyn Fn(&str) -> bool| nodes.iter().any(|n| n.kind != Kind::Edit && fits(&normalize(&n.name)));
     let title = |text: &str| nodes.iter().any(|n| n.kind == Kind::Text && normalize(&n.name) == text);
     let (identification, itp) = match screen {
         Screen::Login | Screen::Menu => (false, false),
-        Screen::Search => (title("identificare"), title("itp")),
+        Screen::Search | Screen::Unknown => (title("identificare"), title("itp")),
         Screen::Timer { .. } | Screen::ItpSaved => (false, true),
         Screen::IdentificationSaved => (true, false),
-        Screen::Unknown => (
-            has(&|n| n.contains("incepe identificarea") || n.contains("salveaza rezultat identificare")),
-            has(&|n| n.contains("salveaza rezultat itp")),
-        ),
     };
     match (identification, itp) {
         (true, false) => Some(Process::Identification),
@@ -303,6 +297,10 @@ pub mod tests {
         assert_eq!(process(&Screen::Search, &search("Identificare")), Some(Process::Identification));
         assert_eq!(process(&Screen::Search, &search("x")), None);
         assert_eq!(process(&Screen::Menu, &menu), None);
+        // Every ITP step has a "Tipărește raport ITP" button.
+        let step = [texts(&["ITP", "Pasul 1/5"]), vec![button("Tipărește raport ITP"), button("Pasul următor")]].concat();
+        assert_eq!(recognize(&step), Screen::Unknown);
+        assert_eq!(process(&Screen::Unknown, &step), Some(Process::Itp));
     }
 
     #[test]

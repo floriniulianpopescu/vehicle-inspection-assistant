@@ -3,8 +3,8 @@
 Windows assistant for the ITP workflow in the RAR application (Romania).
 
 **Current phase: building, one feature at a time** (started 2026-12-18; see `README.md`).
-First station test on 2026-12-18: login and search are readable through UI Automation (Q-022);
-the screens after the search are not confirmed yet. Read `docs/plan.md` first, then `docs/workflow-map/README.md`. Update the map as new evidence arrives; follow its
+First station test on 2026-12-18: every screen of the flow is readable through UI Automation
+(Q-022). Filling in the ITP steps has not been confirmed on the station yet. Read `docs/plan.md` first, then `docs/workflow-map/README.md`. Update the map as new evidence arrives; follow its
 evidence rules (source tag + confidence on every claim, unknowns go to
 `docs/workflow-map/open-questions.md`, never guess).
 

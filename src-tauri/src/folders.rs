@@ -208,6 +208,8 @@ pub fn slot(text: &str) -> Option<Slot> {
     } else if has(&["listing", "raport"]) {
         match (has(&["polu", "emisi", "noxe"]), has(&["fran"])) {
             (true, false) if has(&["gpl", "gnc", "gnl"]) => Slot::AltFuelReport,
+            // "Listing poluare" with one more word is another, optional slot.
+            (true, false) if text.split_once("poluare").is_some_and(|(_, rest)| !extra(rest).is_empty()) => return None,
             (true, false) => Slot::GasReport,
             (false, true) => Slot::BrakeReport,
             _ => return None,
@@ -223,6 +225,10 @@ pub fn slot(text: &str) -> Option<Slot> {
     } else {
         return None;
     })
+}
+
+fn extra(rest: &str) -> String {
+    rest.replace("fotografie obligatorie", "").chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
 pub fn alternative(fuel: &str) -> bool {
@@ -347,6 +353,8 @@ mod tests {
         assert_eq!(file_for(&folder, slot("listing poluare gpl/gnc/gnl").unwrap()), None);
         assert_eq!(file_for(&folder, slot("listing obd").unwrap()), None);
         assert_eq!(slot("altceva"), None);
+        assert_eq!(slot("captura foto listing poluare altele"), None);
+        assert_eq!(slot("captura foto listing poluare fotografie obligatorie"), Some(Slot::GasReport));
     }
 
     #[test]

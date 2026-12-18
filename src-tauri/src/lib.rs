@@ -394,7 +394,8 @@ fn find_photos(app: AppHandle, shared: Shared) {
             let inner = &mut *guard;
             let mut wanted = Vec::new();
             for (window, op) in &inner.operations {
-                if let (Some(km), None) = (op.km, &op.folder) {
+                // Looked for again until the ITP is saved: a report may still arrive.
+                if let Some(km) = op.km.filter(|_| !op.itp_saved) {
                     // The photos may be from the day of the Identificare.
                     let saved = inner.board.current(op).and_then(|c| day_of(c.ready_at - WAIT_MS));
                     wanted.push((*window, km, op.vin.clone(), saved));
@@ -438,6 +439,7 @@ fn find_photos(app: AppHandle, shared: Shared) {
                 let Some(op) = inner.operations.get_mut(&window).filter(|op| op.km == Some(km)) else { continue };
                 let folder = match folders::find(&cars, km, vin.as_deref()) {
                     Ok(folder) => folder,
+                    Err(_) if op.folder.is_some() => continue,
                     Err(count) => {
                         op.no_folder = Some(if let Some(problem) = &inner.photos.problem {
                             problem.clone()
@@ -451,6 +453,9 @@ fn find_photos(app: AppHandle, shared: Shared) {
                         continue;
                     }
                 };
+                if op.folder.as_ref() == Some(folder) {
+                    continue;
+                }
                 op.folder = Some(folder.clone());
                 if let (Some(car), Some(plate)) = (inner.board.current(op), &folder.plate)
                     && car.label.is_empty()

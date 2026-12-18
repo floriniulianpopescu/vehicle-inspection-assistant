@@ -31,6 +31,8 @@ pub struct Facts {
     /// M1, N2, O4, L3E, T...
     pub category: Option<String>,
     pub registered: Option<NaiveDate>,
+    /// The year of manufacture, which SIRAR shows instead of the registration date.
+    pub built: Option<i32>,
     pub euro: Option<u8>,
 }
 
@@ -45,15 +47,22 @@ impl Facts {
                 self.category = values(nodes, i).iter().find_map(|v| category(v)).or(self.category.take());
             } else if label.contains("prim") && label.contains("inmatricul") {
                 self.registered = values(nodes, i).iter().find_map(|v| date(v)).or(self.registered);
+            } else if label.starts_with("an fabricatie") {
+                self.built = values(nodes, i).iter().find_map(|v| year(v)).or(self.built);
             } else if label.contains("polu") || label.contains("euro") {
                 self.euro = values(nodes, i).iter().find_map(|v| euro(v)).or(self.euro);
             }
         }
     }
 
-    fn before(&self, year: i32, month: u32, day: u32) -> Option<bool> {
-        let limit = NaiveDate::from_ymd_opt(year, month, day)?;
-        self.registered.map(|d| d < limit)
+    /// The earliest and latest date the car may have been registered. One built in 2011 may
+    /// have been registered in 2012.
+    fn registered_between(&self) -> Option<(NaiveDate, NaiveDate)> {
+        if let Some(date) = self.registered {
+            return Some((date, date));
+        }
+        let built = self.built?;
+        Some((NaiveDate::from_ymd_opt(built, 1, 1)?, NaiveDate::from_ymd_opt(built + 1, 12, 31)?))
     }
 
     /// Annex 11, table 1: minimum service brake coefficient. Empty if the category is
@@ -77,12 +86,9 @@ impl Facts {
             if self.category.as_deref().is_some_and(|c| !categories.contains(&c)) {
                 continue;
             }
-            let periods = match (self.registered, first) {
-                (Some(date), Some(first)) if date < first => 0..1,
-                (Some(_), _) if self.before(2012, 1, 1) == Some(true) => 1..2,
-                (Some(_), _) => 2..3,
-                _ => 0..3,
-            };
+            let last = NaiveDate::from_ymd_opt(2012, 1, 1);
+            let period = |date| usize::from(Some(date) >= first) + usize::from(Some(date) >= last);
+            let periods = self.registered_between().map_or(0..=2, |(from, to)| period(from)..=period(to));
             found.extend(limits[periods].iter().flat_map(|l| l.iter()));
         }
         let other = |name: &str| self.category.as_deref().is_none_or(|c| c == name);
@@ -93,10 +99,13 @@ impl Facts {
             found.push(50.);
         }
         if other("T") {
-            match self.before(2018, 1, 1) {
-                Some(true) => found.push(20.),
-                Some(false) => found.extend([28., 40.]),
-                None => found.extend([20., 28., 40.]),
+            let limit = NaiveDate::from_ymd_opt(2018, 1, 1);
+            let dates = self.registered_between();
+            if dates.is_none_or(|(from, _)| Some(from) < limit) {
+                found.push(20.);
+            }
+            if dates.is_none_or(|(_, to)| Some(to) >= limit) {
+                found.extend([28., 40.]);
             }
         }
         found
@@ -232,6 +241,11 @@ fn date(text: &str) -> Option<NaiveDate> {
     ["%d.%m.%Y", "%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d"].iter().find_map(|f| NaiveDate::parse_from_str(first, f).ok())
 }
 
+fn year(text: &str) -> Option<i32> {
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    digits.parse().ok().filter(|y| (1900..2100).contains(y))
+}
+
 fn euro(text: &str) -> Option<u8> {
     let after = text[text.find("euro")? + 4..].trim_start();
     let level: String = after.chars().take_while(|c| c.is_ascii_digit() || matches!(c, 'i' | 'v')).collect();
@@ -252,7 +266,7 @@ mod tests {
     use crate::screen::tests::node;
 
     fn facts(category: &str, registered: &str, euro: Option<u8>) -> Facts {
-        Facts { category: Some(category.into()), registered: date(registered), euro }
+        Facts { category: Some(category.into()), registered: date(registered), built: None, euro }
     }
 
     #[test]
@@ -307,6 +321,27 @@ mod tests {
         assert_eq!(Facts::default().opacity(0.8).verdict, Verdict::Unsure);
         assert_eq!(Facts::default().imbalance("x", 30.4).unwrap().verdict, Verdict::Good);
         assert_eq!(Facts::default().imbalance("x", 31.).unwrap().verdict, Verdict::Bad);
+    }
+
+    #[test]
+    fn the_year_of_manufacture_is_enough_away_from_the_limits() {
+        let built = |year| Facts { category: Some("M1".into()), built: Some(year), ..Default::default() };
+        assert_eq!(built(2019).service_minimums(), [58.]);
+        assert_eq!(built(2012).service_minimums(), [58.]);
+        assert_eq!(built(2011).service_minimums(), [48., 50., 58.]);
+        assert_eq!(built(2010).service_minimums(), [48., 50.]);
+        assert_eq!(built(1985).service_minimums(), [48.]);
+        let mut f = Facts::default();
+        // As in step 1 of an ITP.
+        f.learn(&[
+            node(Kind::Text, "Categorie europeană", ""),
+            node(Kind::Edit, "Categorie europeană", "M1"),
+            node(Kind::Text, "Categorie națională", ""),
+            node(Kind::Edit, "Categorie națională", "AUTOTURISM"),
+            node(Kind::Text, "An fabricație", ""),
+            node(Kind::Edit, "An fabricație", "2019"),
+        ]);
+        assert_eq!(f, built(2019));
     }
 
     #[test]
