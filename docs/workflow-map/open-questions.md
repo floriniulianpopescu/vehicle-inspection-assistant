@@ -48,3 +48,15 @@ Status: **open**, **answered** (with source and date), **dropped**.
 - **Q-032** open — On 2026-12-17 at 18:27 the AHK login sequence ended on the **Pachete folii** page. Does this happen often? (F-05)
 - **Q-033** open — Step 2/5 (brakes, emissions) was typed by hand from the printouts during the session (`Valori noxe` was not running). Which stations use `Valori noxe`, if any? (links Q-025)
 - **Q-028** open — `Serii_diagnostic.txt` (5 MB, ~52 k lines since 2026-10-29) and `E:\Capturi SIRAR` keep VIN/CIV values and full-screen screenshots in plain text on the station PC. Retention? (GDPR, links Q-007)
+
+## New (2026-12-18, from the owner's walkthrough, `flows/F02-assisted-flow.md`)
+- **Q-034** open — Auto-selecting "Rezultatele sunt conforme" is a verdict, which the current rules forbid. Who declares it, and what happens when a value is out of limits?
+- **Q-035** open — Reopens Q-024: Tab should copy the odometer into the confirmation box `[verbal]` 2026-12-18, but on 2026-12-17 the decision was that the inspector always types it.
+- **Q-036** open — Matching the photo folder to the car: what do the report PNGs contain (VIN, plate, odometer, date)? Which root folder: `E:\Poze\folder poze ecoelectro` or `Desktop\noxe frane`?
+- **Q-037** open — Can SIRAR be open in several windows at once? Sources disagree: `[recording]` one window, `[verbal]` several.
+- **Q-038** open — With overlapping cars, does each inspector inspect their own car and use their own login? (links Q-006, Q-017)
+- **Q-039** open — Filling in CIV/VIN needs both kept in full on the PC until the ITP is saved (today only the last 6 characters of the VIN). Accepted? For how long? (GDPR, links Q-028)
+- **Q-040** open — Printing: which printer, how many copies, special paper for the certificate, what to do when it fails?
+- **Q-041** open — Which file goes to which upload slot, and what if one is missing?
+- **Q-042** open — After the ITP: rename the files, the folder, or both, and to what exactly?
+- **Q-043** open — Does the login built on 2026-12-18 work on the real SIRAR? Everything else uses the same technique (links Q-022).
