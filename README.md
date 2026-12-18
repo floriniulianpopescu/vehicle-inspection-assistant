@@ -10,7 +10,7 @@ Tauri 2 + Rust + React, like the other two apps in the suite. Interface in Roman
 - **One-key login (A-10).** In **Configurare**, add a button per inspector: key, user,
   password, station code, station password, and the names of the two certificates. With
   SIRAR's login open, the key (or the button in the window) fills in the 4 fields, presses
-  "Autentificare", then picks the inspector's certificate and the station's certificate.
+  "Autentificare", then "Selectează" next to the inspector's and the station's certificate.
 - **Works in the background.** Closing the window leaves it in the tray (**Ieșire** there
   quits). It comes back by itself, without taking the focus, when a car is available.
 - **Finds and reads the SIRAR window** once a second, also behind other windows, through
@@ -21,7 +21,7 @@ Tauri 2 + Rust + React, like the other two apps in the suite. Interface in Roman
 - **Helps on each ITP screen** (`docs/workflow-map/flows/F02-assisted-flow.md`), in the active
   SIRAR window only:
   - search: from the CIV, or the last 4 of the VIN, fills in the rest of a car already identified
-  - prints Raport ITP and Certificat ITP once, on the default printer
+  - prints Raport ITP and Certificat ITP once, on the default printer, after the PDF has loaded
   - copies the odometer to its confirmation box and finds the car's photo folder by it
   - fills in brake and emission values read from the reports; selects "Rezultatele sunt
     conforme" for each only if the report says "Admis" and the values meet the RNTR 1 limits
@@ -36,8 +36,9 @@ unclear it leaves it to the inspector and says so. It sends nothing over the net
 
 Not read yet: diesel (opacimeter) reports. **Oprește** pauses everything except the login keys.
 
-**Not tested against the real SIRAR yet.** The screen labels come from screenshots, and
-whether SIRAR exposes its fields to UI Automation is still open (Q-022).
+**First tried on the real SIRAR on 2026-12-18.** Login, the certificate lists and the search are
+readable through UI Automation (Q-022). The labels of the later screens still come from
+screenshots.
 
 ## First test on the station PC
 

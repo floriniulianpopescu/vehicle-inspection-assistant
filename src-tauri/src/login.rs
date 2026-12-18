@@ -32,7 +32,7 @@ pub enum Certificate {
 pub enum Step {
     Fill(Form),
     Submit { form: Form, button: usize },
-    Pick { which: Certificate, row: usize, button_was_enabled: bool },
+    /// Press the "Selectează" of the certificate's own row.
     Confirm { which: Certificate, button: usize },
     /// Nothing to do yet. The text is shown if it stays that way.
     Wait(String),
@@ -45,23 +45,12 @@ pub enum Step {
 pub struct Progress {
     pub filled: bool,
     pub submitted: bool,
-    /// The certificate clicked, and whether the click is known to have worked.
-    pub picked: Option<(Certificate, Picked)>,
     pub user_confirmed: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Picked {
-    /// SIRAR reports the row as selected.
-    Confirmed,
-    /// Not reported, but "Selectează" was disabled before the click.
-    IfButtonEnabled,
-    Unknown,
 }
 
 impl Progress {
     pub fn started(&self) -> bool {
-        self.filled || self.picked.is_some()
+        self.filled || self.user_confirmed
     }
 }
 
@@ -110,61 +99,50 @@ fn certificate(nodes: &[Node], title: usize, progress: &Progress, user: &str, st
     if wanted.is_empty() {
         return Step::Stop("Alegeți certificatul din listă.".into());
     }
-    let list = &nodes[title + 1..];
-    if let Some((picked, how)) = progress.picked
-        && picked == which
-    {
-        let Some(button) = only_button(list, CONFIRM).map(|i| i + title + 1) else {
-            return Step::Stop("Nu găsesc un singur buton „Selectează”. Apăsați-l dvs.".into());
-        };
-        return match (how, nodes[button].enabled) {
-            (Picked::Unknown, _) => {
-                Step::Stop("Verificați certificatul ales, apoi apăsați „Selectează”.".into())
-            }
-            (_, true) => Step::Confirm { which, button },
-            (_, false) => Step::Wait("Butonul „Selectează” este inactiv.".into()),
-        };
-    }
-    let rows = matching_rows(nodes, title + 1, &wanted);
-    match rows[..] {
+    match row_buttons(nodes, title + 1, &wanted)[..] {
         [] => Step::Wait(format!("Nu găsesc certificatul „{wanted}” în listă.")),
-        [row] => Step::Pick {
-            which,
-            row,
-            button_was_enabled: only_button(list, CONFIRM).is_none_or(|i| list[i].enabled),
-        },
+        [button] if nodes[button].enabled => Step::Confirm { which, button },
+        [_] => Step::Wait("Butonul „Selectează” este inactiv.".into()),
         _ => Step::Stop(format!("Mai multe certificate conțin „{wanted}”. Alegeți dvs.")),
     }
 }
 
-/// Rows holding the text; a row counts once even if several of its cells match.
-fn matching_rows(nodes: &[Node], from: usize, wanted: &str) -> Vec<usize> {
-    let mut rows = Vec::new();
-    for (i, node) in nodes.iter().enumerate().skip(from) {
-        if node.kind == Kind::Edit || !normalize(&node.name).contains(wanted) {
+/// The "Selectează" buttons of the rows with this text. A cell that is exactly the text
+/// wins over cells that only contain it.
+fn row_buttons(nodes: &[Node], from: usize, wanted: &str) -> Vec<usize> {
+    let find = |matches: &dyn Fn(&str) -> bool| {
+        let mut found: Vec<usize> = (from..nodes.len())
+            .filter(|i| nodes[*i].kind != Kind::Edit && matches(&normalize(&nodes[*i].name)))
+            .filter_map(|i| row_button(nodes, from, i))
+            .collect();
+        found.sort();
+        found.dedup();
+        found
+    };
+    let exact = find(&|name| name == wanted);
+    if exact.is_empty() { find(&|name| name.contains(wanted)) } else { exact }
+}
+
+/// The only "Selectează" in the row around a node. The cells have the same control type
+/// as the row, so this looks for the nearest one that holds a button.
+fn row_button(nodes: &[Node], from: usize, inside: usize) -> Option<usize> {
+    let mut depth = nodes[inside].depth + 1;
+    for i in (from..=inside).rev() {
+        if nodes[i].depth >= depth {
             continue;
         }
-        // Walk up through the parents, to the nearest whole row.
-        let (mut depth, mut row) = (node.depth, None);
-        for j in (from..=i).rev() {
-            if j == i || nodes[j].depth < depth {
-                depth = nodes[j].depth;
-                if ROWS.contains(&nodes[j].control_type) {
-                    row = Some(j);
-                    break;
-                }
-                // No row element: a box around a match that was already counted.
-                if j != i && rows.contains(&j) {
-                    row = Some(j);
-                    break;
-                }
-            }
+        depth = nodes[i].depth;
+        if !ROWS.contains(&nodes[i].control_type) {
+            continue;
         }
-        rows.push(row.unwrap_or(i));
+        let end = (i + 1..nodes.len()).find(|j| nodes[*j].depth <= depth).unwrap_or(nodes.len());
+        let mut buttons =
+            (i..end).filter(|j| nodes[*j].control_type == BUTTON && normalize(&nodes[*j].name) == CONFIRM);
+        if let Some(button) = buttons.next() {
+            return buttons.next().is_none().then_some(button);
+        }
     }
-    rows.sort();
-    rows.dedup();
-    rows
+    None
 }
 
 pub fn only_button(nodes: &[Node], name: &str) -> Option<usize> {
@@ -225,21 +203,26 @@ mod tests {
     }
     const FORM: Form = Form { username: 1, password: 2, station_code: 3, station_password: 4 };
 
-    fn list(title: &str, enabled: bool) -> Vec<Node> {
-        let mut nodes = vec![
-            at(0, 50020, title),
-            at(0, 50008, ""),
-            at(1, 50007, ""),
-            at(2, 50020, "POPESCU ION"),
-            at(2, 50020, "Emis pentru POPESCU ION"),
-            at(1, 50007, ""),
-            at(2, 50020, "STATIE TEST SRL"),
-            at(0, BUTTON, "Renunță"),
-            at(0, BUTTON, "Selectează"),
-        ];
-        nodes[8].enabled = enabled;
+    /// As SIRAR shows it (structure report of 2026-12-18), with made-up names.
+    fn list(title: &str, names: &[&str]) -> Vec<Node> {
+        const TABLE: i32 = 50036;
+        const CELL: i32 = 50029;
+        // The login form stays underneath.
+        let mut nodes = login_page();
+        nodes.extend([at(0, 50032, title), at(1, 50020, title), at(1, TABLE, "")]);
+        nodes.extend([at(2, CELL, ""), at(3, CELL, "Emitent"), at(4, BUTTON, "Emitent"), at(3, CELL, "")]);
+        for name in names {
+            nodes.extend([at(2, CELL, ""), at(3, CELL, "SIRAR CA"), at(3, CELL, name)]);
+            nodes.extend([at(3, CELL, "Selectează"), at(4, BUTTON, "Selectează")]);
+        }
+        nodes.push(at(1, BUTTON, "Renunță"));
         nodes
     }
+    /// The button in the nth row of `list`.
+    fn button(row: usize) -> usize {
+        6 + 3 + 4 + row * 5 + 4
+    }
+    const NAMES: [&str; 4] = ["IONESCU DAN", "POPESCU ION", "POPESCU IONELA", "STAȚIE TEST SRL"];
     fn go(nodes: &[Node], progress: &Progress) -> Step {
         next(nodes, progress, "Popescu Ion", "Stație Test")
     }
@@ -269,29 +252,33 @@ mod tests {
     }
 
     #[test]
-    fn picks_each_certificate_by_name() {
-        let user = list("Selectare certificat utilizator", false);
+    fn presses_the_button_next_to_each_certificate() {
+        let mut user = list("Selectare certificat utilizator", &NAMES);
         let mut p = Progress { filled: true, submitted: true, ..Default::default() };
-        assert_eq!(go(&user, &p), Step::Pick { which: Certificate::User, row: 2, button_was_enabled: false });
-        p.picked = Some((Certificate::User, Picked::IfButtonEnabled));
+        // "POPESCU IONELA" contains the name too, but is not exactly it.
+        assert_eq!(go(&user, &p), Step::Confirm { which: Certificate::User, button: button(1) });
+        user[button(1)].enabled = false;
         assert!(matches!(go(&user, &p), Step::Wait(_)));
-        let user = list("Selectare certificat utilizator", true);
-        assert_eq!(go(&user, &p), Step::Confirm { which: Certificate::User, button: 8 });
         p.user_confirmed = true;
         assert!(matches!(go(&user, &p), Step::Wait(_)));
-        let station = list("Selectare certificat SITP", true);
-        assert_eq!(go(&station, &p), Step::Pick { which: Certificate::Station, row: 5, button_was_enabled: true });
+        let station = list("Selectare certificat SITP", &NAMES);
+        assert_eq!(go(&station, &p), Step::Confirm { which: Certificate::Station, button: button(3) });
+        // A list with a single certificate.
+        let one = list("Selectare certificat SITP", &NAMES[3..]);
+        assert_eq!(go(&one, &p), Step::Confirm { which: Certificate::Station, button: button(0) });
     }
 
     #[test]
     fn leaves_the_choice_to_the_inspector_when_unsure() {
-        let user = list("Selectare certificat utilizator", true);
-        let p = Progress { picked: Some((Certificate::User, Picked::Unknown)), ..Default::default() };
-        assert!(matches!(go(&user, &p), Step::Stop(_)));
+        let user = list("Selectare certificat utilizator", &NAMES);
+        let p = Progress::default();
         // Two rows match, or no name was configured.
-        assert!(matches!(next(&user, &Progress::default(), "t", ""), Step::Stop(_)));
-        assert!(matches!(next(&user, &Progress::default(), "", ""), Step::Stop(_)));
-        assert!(matches!(next(&user, &Progress::default(), "Ionescu", ""), Step::Wait(_)));
+        assert!(matches!(next(&user, &p, "Popescu", ""), Step::Stop(_)));
+        assert!(matches!(next(&user, &p, "", ""), Step::Stop(_)));
+        // Not in the list, or only outside its rows.
+        assert!(matches!(next(&user, &p, "Georgescu", ""), Step::Wait(_)));
+        assert!(matches!(next(&user, &p, "Emitent", ""), Step::Wait(_)));
+        assert!(matches!(next(&list("Selectare certificat utilizator", &NAMES[..1]), &p, "Renunță", ""), Step::Wait(_)));
     }
 
     #[test]

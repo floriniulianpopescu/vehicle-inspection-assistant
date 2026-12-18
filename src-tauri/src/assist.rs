@@ -12,9 +12,12 @@ use crate::folders::{self, CarFolder, Slot};
 use crate::limits::{self, Check, Facts, Verdict};
 use crate::login::only_button;
 use crate::reports::{Kind, Report};
-use crate::screen::{Node, clean, labelled_boxes, normalize};
+use crate::screen::{Node, civ_text, clean, labelled_boxes, normalize};
 
+const BUTTON: i32 = 50000;
 const COMBO_BOX: i32 = 50003;
+const PROGRESS_BAR: i32 = 50012;
+const DOCUMENT: i32 = 50030;
 pub const OPEN_REPORT: &str = "tipareste raport itp";
 pub const UPLOAD: &str = "incarca";
 pub const PRINT: [&str; 6] = ["print", "tipareste", "imprima", "printeaza", "imprimare", "tiparire"];
@@ -55,9 +58,18 @@ pub struct Operation {
     pub facts: Facts,
     /// How many times the answer was on the page before its list was opened.
     conform_seen: usize,
+    preview: Preview,
     copied_km: Option<String>,
     last_vin_box: String,
     tried: HashSet<String>,
+}
+
+/// How the PDF pop-up has looked so far, to tell when SIRAR has finished loading it.
+#[derive(Debug, Default)]
+struct Preview {
+    nodes: usize,
+    unchanged: u32,
+    reads: u32,
 }
 
 impl Operation {
@@ -105,7 +117,7 @@ fn search(nodes: &[Node], boxes: &[(usize, String)], op: &mut Operation, cars: &
     if settled && vin.len() == 4 {
         // The VIN follows once the CIV is in.
         let (whole, _) = only(waiting().filter(|(_, v)| ends(v)).collect())?;
-        return op.once(&format!("civ {vin}")).then_some(Action::Write { index: civ_box, text: whole });
+        return op.once(&format!("civ {vin}")).then_some(Action::Write { index: civ_box, text: civ_text(&whole) });
     }
     None
 }
@@ -123,11 +135,56 @@ fn printing(nodes: &[Node], names: &[String], op: &mut Operation) -> Option<Acti
     } else if op.did("open report") && exact("raport itp") {
         "print report"
     } else {
+        op.preview = Preview::default();
         return None;
     };
-    let mut buttons = PRINT.iter().filter_map(|name| only_button(nodes, name));
-    let index = buttons.next().filter(|_| buttons.next().is_none())?;
-    op.once(what).then_some(Action::Press { index, then: Then::Print })
+    if op.did(what) {
+        return None;
+    }
+    let button = print_button(nodes, names);
+    let preview = &mut op.preview;
+    preview.reads += 1;
+    let busy = nodes.iter().any(|n| n.control_type == PROGRESS_BAR);
+    let still = preview.nodes == nodes.len() && !busy && button.is_some_and(|i| nodes[i].enabled);
+    preview.unchanged = if still { preview.unchanged + 1 } else { 0 };
+    preview.nodes = nodes.len();
+    // With the PDF visible, one more look is enough. If it is not exposed, wait longer.
+    let enough = if pdf(nodes).is_some() { 1 } else { PREVIEW_UNCHANGED };
+    if preview.unchanged >= enough {
+        op.once(what);
+        op.preview = Preview::default();
+        return button.map(|index| Action::Press { index, then: Then::Print });
+    }
+    (preview.reads >= PREVIEW_READS && op.once(what))
+        .then(|| Action::Tell("Documentul nu s-a încărcat sau nu găsesc butonul de imprimare. Imprimați dvs.".into()))
+}
+
+/// Counted in looks at the page, which are at least half a second apart.
+const PREVIEW_UNCHANGED: u32 = 4;
+const PREVIEW_READS: u32 = 60;
+
+/// The loaded PDF: a document with content inside SIRAR's own document.
+fn pdf(nodes: &[Node]) -> Option<usize> {
+    let page = nodes.iter().position(|n| n.control_type == DOCUMENT)?;
+    (page + 1..nodes.len()).find(|i| {
+        nodes[*i].control_type == DOCUMENT && nodes.get(i + 1).is_some_and(|n| n.depth > nodes[*i].depth)
+    })
+}
+
+/// SIRAR's print button, or the one of the PDF viewer if that is the only one.
+fn print_button(nodes: &[Node], names: &[String]) -> Option<usize> {
+    let all: Vec<usize> = (0..nodes.len())
+        .filter(|i| nodes[*i].control_type == BUTTON && PRINT.contains(&names[*i].as_str()))
+        .collect();
+    let viewer = pdf(nodes).map(|start| {
+        let end = (start + 1..nodes.len()).find(|i| nodes[*i].depth <= nodes[start].depth).unwrap_or(nodes.len());
+        start..end
+    });
+    let own: Vec<usize> = all.iter().copied().filter(|i| !viewer.as_ref().is_some_and(|v| v.contains(i))).collect();
+    match (&own[..], &all[..]) {
+        ([one], _) | ([], [one]) => Some(*one),
+        _ => None,
+    }
 }
 
 fn after_itp(names: &[String], selected: Option<&str>, op: &mut Operation) -> Option<Action> {
@@ -547,7 +604,7 @@ mod tests {
         // Last 4 of the VIN: first the CIV, then the whole VIN.
         let mut op = Operation::default();
         assert_eq!(next(&page("", "0002"), None, &mut op, &cars), None);
-        assert_eq!(next(&page("", "0002"), None, &mut op, &cars), write(0, "L999999"));
+        assert_eq!(next(&page("", "0002"), None, &mut op, &cars), write(0, "L-999999"));
         assert_eq!(next(&page("L999999", "0002"), None, &mut op, &cars), write(1, "WVWZZZ1JZ3W000002"));
 
         // Two cars end the same, or the VIN already typed is different.
@@ -558,6 +615,19 @@ mod tests {
         assert_eq!(next(&page("K123456", "ABCDEFG"), None, &mut Operation::default(), &cars), None);
     }
 
+    /// How many looks it takes until the assistant does something.
+    fn looks(page: &[Node], op: &mut Operation) -> (u32, Option<Action>) {
+        for count in 1..=100 {
+            if let Some(action) = next(page, None, op, &[]) {
+                return (count, Some(action));
+            }
+        }
+        (100, None)
+    }
+    fn print(index: usize) -> Option<Action> {
+        Some(Action::Press { index, then: Then::Print })
+    }
+
     #[test]
     fn prints_each_document_once() {
         let mut op = Operation::default();
@@ -565,14 +635,52 @@ mod tests {
         assert_eq!(next(&saved, None, &mut op, &[]), Some(Action::Press { index: 1, then: Then::Nothing }));
         assert_eq!(next(&saved, None, &mut op, &[]), None);
         let report = [at(50020, "Raport ITP"), button("Print"), button("Efectuează ITP")];
-        assert_eq!(next(&report, None, &mut op, &[]), Some(Action::Press { index: 1, then: Then::Print }));
-        assert_eq!(next(&report, None, &mut op, &[]), None);
+        assert_eq!(looks(&report, &mut op), (PREVIEW_UNCHANGED + 1, print(1)));
+        assert_eq!(looks(&report, &mut op).1, None);
         // Opened by the inspector, e.g. from the history: not ours to print.
         let certificate = [at(50020, "Certificat ITP"), button("Print")];
-        assert_eq!(next(&report, None, &mut Operation::default(), &[]), None);
-        assert_eq!(next(&certificate, None, &mut op, &[]), None);
+        assert_eq!(looks(&report, &mut Operation::default()).1, None);
+        assert_eq!(looks(&certificate, &mut op).1, None);
         op.itp_saved = true;
-        assert_eq!(next(&certificate, None, &mut op, &[]), Some(Action::Press { index: 1, then: Then::Print }));
+        assert_eq!(looks(&certificate, &mut op).1, print(1));
+    }
+
+    #[test]
+    fn waits_for_the_document_to_load() {
+        let opened = || {
+            let mut op = Operation::default();
+            op.once("open report");
+            op
+        };
+        let deep = |depth: usize, node: Node| Node { depth, ..node };
+        let empty = vec![at(DOCUMENT, "SIRAR"), deep(1, at(50020, "Raport ITP")), deep(1, button("Print"))];
+        let mut loading = empty.clone();
+        loading.push(deep(1, at(PROGRESS_BAR, "")));
+        let mut loaded = empty.clone();
+        // The PDF viewer has a print button of its own.
+        loaded.extend([deep(1, at(DOCUMENT, "")), deep(2, button("Print")), deep(2, at(50020, "x"))]);
+
+        let mut op = opened();
+        for page in [&empty, &loading, &loading, &loading, &loading, &loading, &loading, &empty, &loaded] {
+            assert_eq!(next(page, None, &mut op, &[]), None);
+        }
+        assert_eq!(next(&loaded, None, &mut op, &[]), print(2));
+
+        // Never loads, or the button stays disabled: says so once.
+        let mut disabled = empty.clone();
+        disabled[2].enabled = false;
+        for page in [&loading, &disabled] {
+            let mut op = opened();
+            let (count, action) = looks(page, &mut op);
+            assert!(count == PREVIEW_READS && matches!(action, Some(Action::Tell(_))));
+            assert_eq!(looks(page, &mut op).1, None);
+        }
+        // Only the viewer's button, then two that cannot be told apart.
+        loaded.remove(2);
+        assert_eq!(looks(&loaded, &mut opened()).1, print(3));
+        loaded.insert(1, deep(1, button("Print")));
+        loaded.insert(1, deep(1, button("Tipărește")));
+        assert!(matches!(looks(&loaded, &mut opened()).1, Some(Action::Tell(_))));
     }
 
     #[test]

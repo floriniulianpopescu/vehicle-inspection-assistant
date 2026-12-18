@@ -1,8 +1,8 @@
 //! Works out which SIRAR screen is in front from its accessibility tree.
 //! Plain data in, plain data out, so it can be tested without Windows.
 //!
-//! The labels come from docs/workflow-map/flows/F01-happy-path.md. They were read
-//! from screenshots, not from the accessibility tree (Q-022).
+//! The login and search labels were seen in structure reports from SIRAR (Q-022). The
+//! others come from screenshots in docs/workflow-map/flows/F01-happy-path.md.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -159,6 +159,20 @@ pub fn clean(text: &str) -> String {
     text.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_uppercase()
 }
 
+/// How SIRAR wants the Serie CIV typed: a letter, a line, then the digits.
+pub fn civ_text(civ: &str) -> String {
+    match civ.split_at_checked(1) {
+        Some((letter, digits))
+            if letter.chars().all(|c| c.is_ascii_alphabetic())
+                && !digits.is_empty()
+                && digits.chars().all(|c| c.is_ascii_digit()) =>
+        {
+            format!("{letter}-{digits}")
+        }
+        _ => civ.to_string(),
+    }
+}
+
 pub fn is_vin(text: &str) -> bool {
     text.len() == 17
         && text.chars().all(|c| c.is_ascii_alphanumeric() && !matches!(c, 'I' | 'O' | 'Q'))
@@ -231,6 +245,12 @@ pub mod tests {
         assert_eq!(chassis_number(&named).unwrap(), "WVWZZZ1JZ3W000001");
         let labelled = [node(Kind::Text, "Număr identificare", ""), node(Kind::Edit, "", "UU1 00012")];
         assert_eq!(chassis_number(&labelled).unwrap(), "UU100012");
+    }
+
+    #[test]
+    fn civ_is_typed_with_a_line() {
+        assert_eq!([civ_text("K123456"), civ_text("KA12345"), civ_text("123456"), civ_text("")], ["K-123456", "KA12345", "123456", ""]);
+        assert_eq!(clean(&civ_text("K123456")), "K123456");
     }
 
     #[test]

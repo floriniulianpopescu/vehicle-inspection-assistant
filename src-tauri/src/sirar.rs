@@ -193,7 +193,7 @@ mod platform {
 
         /// Whether a box holds this text. Never asks about password boxes.
         pub fn holds(&self, page: &Page, index: usize, text: &str) -> bool {
-            !page.nodes[index].password && value(&page.elements[index]).as_deref() == Some(text)
+            !page.nodes[index].password && value(&page.elements[index]).is_some_and(|v| v.trim().to_lowercase() == text.to_lowercase())
         }
 
         /// Presses one of the allowed buttons; refuses anything else.

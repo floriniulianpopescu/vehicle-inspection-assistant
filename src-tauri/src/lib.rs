@@ -23,7 +23,7 @@ use board::{Board, WAIT_MS};
 use chrono::{Local, NaiveDate, TimeZone};
 use folders::Library;
 use limits::Check;
-use login::{Certificate, Picked, Progress, Step};
+use login::{Certificate, Progress, Step};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use settings::{Profile, Secrets, Settings};
@@ -45,6 +45,8 @@ const PHOTOS_POLL: Duration = Duration::from_secs(3);
 const LISTED_MS: i64 = 3 * 24 * 60 * 60 * 1000;
 const MAX_REPORTS: usize = 100;
 const LOGIN_POLL: Duration = Duration::from_millis(200);
+/// How long SIRAR may take to show a text that was written in a box.
+const LOGIN_KEPT: Duration = Duration::from_secs(3);
 /// How long to look for the login form, and then for each next screen.
 const LOGIN_FIND: Duration = Duration::from_secs(3);
 const LOGIN_STEP: Duration = Duration::from_secs(20);
@@ -535,11 +537,17 @@ fn log_in(profile: &Profile, secrets: &Secrets) -> Result<(), String> {
             }
             (Step::Fill(form), Some(page)) => {
                 // The plain boxes go first: if they do not work, no password is written.
-                for (index, text) in [(form.username, &profile.username), (form.station_code, &profile.station_code)] {
+                let plain = [(form.username, &profile.username), (form.station_code, &profile.station_code)];
+                for (index, text) in plain {
                     reader.write(page, index, text)?;
-                    if !reader.holds(page, index, text) {
+                }
+                // SIRAR shows the new text only a moment after it was written.
+                let written = Instant::now();
+                while !plain.iter().all(|(index, text)| reader.holds(page, *index, text)) {
+                    if written.elapsed() > LOGIN_KEPT {
                         return Err(NOT_KEPT.into());
                     }
+                    thread::sleep(Duration::from_millis(20));
                 }
                 reader.write(page, form.password, &secrets.password)?;
                 reader.write(page, form.station_password, &secrets.station_password)?;
@@ -554,14 +562,6 @@ fn log_in(profile: &Profile, secrets: &Secrets) -> Result<(), String> {
                 }
                 reader.press(page, button)?;
                 progress.submitted = true;
-            }
-            (Step::Pick { which, row, button_was_enabled }, Some(page)) => {
-                let how = match reader.pick(page, row)? {
-                    true => Picked::Confirmed,
-                    false if !button_was_enabled => Picked::IfButtonEnabled,
-                    false => Picked::Unknown,
-                };
-                progress.picked = Some((which, how));
             }
             (Step::Confirm { which, button }, Some(page)) => {
                 reader.press(page, button)?;

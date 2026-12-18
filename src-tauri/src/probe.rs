@@ -17,6 +17,8 @@ const KNOWN: &str = "a adauga admis al alta an anuleaza auto autentificare autop
     operatiuni pachete parola pas pasul pe pentru persoana poate poluare prima primei norma norme clasa prenume print raport ramas \
     realizarii respins rezultat rezultate rezultatele salvat salvata salveaza sau selecteaza selectare serie serviciu si \
     sirar sitp stationare statie sumar sunt tehnic tehnice test timp tipareste tiparire tranzactie un unui urmator \
+    renunta emitent subiect pagina elemente filtre sterge inchide descarca introdusa valida invalida rapoarte \
+    efectuati alta incarcare asteptati vizualizare salvare eroare \
     utilizator valabil valabilitate vehicul vehiculului vehiculul view vor window";
 
 pub fn mask(text: &str) -> String {
@@ -59,6 +61,9 @@ pub fn report(screen: &Screen, nodes: &[Node], read_ms: u128) -> String {
         } else if !n.value.is_empty() {
             let _ = write!(out, " [value: {} characters]", n.value.chars().count());
         }
+        if !n.enabled {
+            out.push_str(" [disabled]");
+        }
         out.push('\n');
     }
     out
@@ -85,13 +90,17 @@ fn control_type(id: i32) -> String {
         50006 => "Image",
         50007 => "ListItem",
         50008 => "List",
+        50010 => "MenuBar",
+        50012 => "ProgressBar",
         50013 => "RadioButton",
         50020 => "Text",
         50025 => "Custom",
         50026 => "Group",
+        50029 => "DataItem",
         50030 => "Document",
         50032 => "Window",
         50033 => "Pane",
+        50036 => "Table",
         _ => return format!("Type{id}"),
     };
     name.to_string()
