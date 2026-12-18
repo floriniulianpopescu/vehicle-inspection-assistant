@@ -595,11 +595,6 @@ fn get_state(shared: State<Shared>) -> View {
 }
 
 #[tauri::command]
-fn add_car(shared: State<Shared>, label: String) -> View {
-    change(&shared, |board| board.add(&label, now_ms()))
-}
-
-#[tauri::command]
 fn rename_car(shared: State<Shared>, id: u64, label: String) -> View {
     change(&shared, |board| board.rename(id, &label))
 }
@@ -755,7 +750,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_state,
-            add_car,
             rename_car,
             remove_car,
             set_watching,

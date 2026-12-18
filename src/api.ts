@@ -38,7 +38,6 @@ export type View = {
 
 export const api = {
   state: () => invoke<View>("get_state"),
-  add: (label: string) => invoke<View>("add_car", { label }),
   rename: (id: number, label: string) => invoke<View>("rename_car", { id, label }),
   remove: (id: number) => invoke<View>("remove_car", { id }),
   watch: (enabled: boolean) => invoke<View>("set_watching", { enabled }),

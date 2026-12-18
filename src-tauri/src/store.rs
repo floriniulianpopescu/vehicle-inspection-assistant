@@ -93,18 +93,24 @@ fn crypt(data: &[u8], protect: bool) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board::Board;
 
     #[test]
     fn cars_survive_a_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let mut board = Board::default();
-        board.add("B 01 ABC", 0);
-        board.add("B 02 ABC", 120_000);
-        Store::open(dir.path()).unwrap().save(&board.cars).unwrap();
+        let car = |id: u64, label: &str| Car {
+            id,
+            label: label.into(),
+            civ: Some("K123456".into()),
+            vin: None,
+            ready_at: 120_000,
+            alerted: false,
+            done_at: None,
+        };
+        let cars = [car(1, "B 01 ABC"), car(2, "B 02 ABC")];
+        Store::open(dir.path()).unwrap().save(&cars).unwrap();
         let mut again = Store::open(dir.path()).unwrap();
-        assert_eq!(again.load().unwrap(), board.cars);
-        again.save(&board.cars[..1]).unwrap();
+        assert_eq!(again.load().unwrap(), cars);
+        again.save(&cars[..1]).unwrap();
         assert_eq!(again.load().unwrap().len(), 1);
     }
 }

@@ -6,7 +6,7 @@ const STATUS: Record<View["status"], { text: string; dot: string }> = {
   paused: { text: "Urmărirea SIRAR este oprită", dot: "bg-slate-400" },
   notRunning: { text: "SIRAR nu este deschis", dot: "bg-slate-400" },
   reading: { text: "Urmăresc SIRAR", dot: "bg-emerald-500" },
-  unreadable: { text: "Nu pot citi SIRAR. Adăugați mașinile manual.", dot: "bg-amber-500" },
+  unreadable: { text: "Nu pot citi SIRAR. Mașinile nu apar în listă.", dot: "bg-amber-500" },
 };
 
 const VERDICT = {
@@ -84,7 +84,6 @@ function CarRow({ car, now, run }: { car: Car; now: number; run: (call: Promise<
 export default function App() {
   const [view, setView] = useState<View | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [label, setLabel] = useState("");
   const [tab, setTab] = useState<"cars" | "configure">("cars");
   const [now, setNow] = useState(Date.now);
 
@@ -198,30 +197,6 @@ export default function App() {
               </ul>
             </section>
           )}
-
-          <form
-            className="flex gap-1.5"
-            onSubmit={(e) => {
-              e.preventDefault();
-              run(api.add(label));
-              setLabel("");
-            }}
-          >
-            <input
-              aria-label="Număr de înmatriculare"
-              className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 uppercase placeholder:normal-case"
-              placeholder="Nr. înmatriculare"
-              maxLength={30}
-              value={label}
-              onChange={(e) => setLabel(e.target.value)}
-            />
-            <button
-              className="rounded bg-slate-800 px-2.5 py-1.5 font-medium text-white hover:bg-slate-700"
-              title="Apăsați imediat după ce ați salvat identificarea"
-            >
-              Pornește 20 min
-            </button>
-          </form>
 
           <ul className="flex flex-1 flex-col gap-1.5 overflow-y-auto">
             {cars.map((car) => (

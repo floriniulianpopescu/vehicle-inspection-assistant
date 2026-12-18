@@ -15,7 +15,7 @@ const KEEP_READY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const TIMER_JITTER_MS: i64 = 3_000;
 /// How close two countdowns must be to count as the same car when no VIN is known.
 const SAME_TIMER_MS: i64 = 20_000;
-/// A car added by hand and one seen in SIRAR this close together are the same car:
+/// A car seen without its chassis number and one seen this close to it are the same car:
 /// two identifications cannot be saved within a minute.
 const SAME_SAVE_MS: i64 = 60_000;
 
@@ -74,12 +74,12 @@ impl Board {
             }
             return;
         }
-        let by_hand = self.cars.iter_mut().find(|c| {
+        let unnamed = self.cars.iter_mut().find(|c| {
             c.done_at.is_none() && c.vin.is_none() && (c.ready_at - ready_at).abs() < SAME_SAVE_MS
         });
-        let car = match by_hand {
+        let car = match unnamed {
             Some(car) => car,
-            None => self.push(String::new(), ready_at),
+            None => self.push(ready_at),
         };
         car.ready_at = ready_at;
         car.civ = op.civ.clone();
@@ -120,25 +120,19 @@ impl Board {
         true
     }
 
-    fn push(&mut self, label: String, ready_at: i64) -> &mut Car {
+    fn push(&mut self, ready_at: i64) -> &mut Car {
         let id = self.cars.iter().map(|c| c.id).max().unwrap_or(0) + 1;
-        self.cars.push(Car { id, label, civ: None, vin: None, ready_at, alerted: false, done_at: None });
+        self.cars.push(Car {
+            id,
+            label: String::new(),
+            civ: None,
+            vin: None,
+            ready_at,
+            alerted: false,
+            done_at: None,
+        });
         let last = self.cars.len() - 1;
         &mut self.cars[last]
-    }
-
-    /// Added by hand, right after the inspector saved an Identificare.
-    pub fn add(&mut self, label: &str, now: i64) {
-        let (label, ready_at) = (tidy(label), now + WAIT_MS);
-        let seen = self.cars.iter_mut().find(|c| {
-            c.done_at.is_none() && c.label.is_empty() && (c.ready_at - ready_at).abs() < SAME_SAVE_MS
-        });
-        match seen {
-            Some(car) if !label.is_empty() => car.label = label,
-            _ => {
-                self.push(label, ready_at);
-            }
-        }
     }
 
     pub fn rename(&mut self, id: u64, label: &str) {
@@ -265,17 +259,14 @@ mod tests {
     }
 
     #[test]
-    fn added_by_hand_and_seen_in_sirar_is_one_car() {
-        let mut board = Board::default();
-        identify(&mut board, A, 0);
-        board.add("b 01 abc", 5_000);
-        assert_eq!(board.cars.len(), 1);
-        assert_eq!((board.cars[0].label.as_str(), board.cars[0].ready_at), ("B 01 ABC", 20 * MIN));
-
-        board.add("B 02 ABC", 3 * MIN);
-        identify(&mut board, B, 3 * MIN + 5_000);
+    fn a_chassis_number_read_late_is_the_same_car() {
+        let (mut board, mut op) = (Board::default(), Operation::default());
+        assert!(see(&mut board, &mut op, Screen::IdentificationSaved, 0));
+        assert_eq!(board.cars[0].vin, None);
+        identify(&mut board, A, 5_000);
+        assert_eq!((board.cars.len(), board.cars[0].vin.as_deref()), (1, Some(A)));
+        identify(&mut board, B, 3 * MIN);
         assert_eq!(board.cars.len(), 2);
-        assert_eq!((board.cars[1].label.as_str(), board.cars[1].vin.as_deref()), ("B 02 ABC", Some(B)));
     }
 
     #[test]
