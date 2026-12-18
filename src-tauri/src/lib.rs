@@ -1,8 +1,10 @@
 mod assist;
 mod backup;
 mod board;
+mod diagnosis;
 mod folders;
 mod limits;
+mod link;
 mod login;
 mod ocr;
 mod probe;
@@ -23,6 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use assist::{Action, Operation, Then};
 use board::{Board, WAIT_MS};
 use chrono::{Local, NaiveDate, TimeZone};
+use diagnosis::{Inbox, Scan};
 use folders::Library;
 use limits::Check;
 use login::{Certificate, Progress, Step};
@@ -31,7 +34,7 @@ use serde::de::DeserializeOwned;
 use settings::{Profile, Secrets, Settings};
 use sirar::{Page, Reader, WindowId};
 use stamp::Stamper;
-use store::Store;
+use store::{Known, Store};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{LogicalSize, PhysicalPosition, PhysicalSize, WebviewWindow, AppHandle, Emitter, Manager, State, UserAttentionType, WindowEvent};
@@ -82,6 +85,14 @@ struct Inner {
     board: Board,
     /// None if the database could not be opened.
     store: Option<Store>,
+    /// Every car in the history, to complete the search with.
+    known: Vec<Known>,
+    inbox: Inbox,
+    /// The diagnosis reports waiting for the folder of their car.
+    scans: Vec<Scan>,
+    /// Shared with the phone and the tablet. Without it nothing listens on the network.
+    link_key: Option<link::Key>,
+    link: LinkView,
     /// What each SIRAR window is doing.
     operations: HashMap<WindowId, Operation>,
     /// The button used for the last login in each window, and when. The reports get the
@@ -122,6 +133,15 @@ struct Photos {
     today: Option<String>,
     /// How many of today's cars have readable reports.
     cars: usize,
+    problem: Option<String>,
+}
+
+/// The connection with the phone and the tablet.
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkView {
+    paired: bool,
+    last_seen: Option<i64>,
     problem: Option<String>,
 }
 
@@ -178,6 +198,8 @@ struct View {
     reports_dir: String,
     save_error: Option<String>,
     backup: BackupView,
+    scans: Vec<Scan>,
+    link: LinkView,
 }
 
 impl Inner {
@@ -211,6 +233,8 @@ impl Inner {
             reports_dir: self.dir.join("probe").to_string_lossy().into_owned(),
             save_error: self.save_error.clone(),
             backup: self.backup.clone(),
+            scans: self.scans.clone(),
+            link: LinkView { paired: self.link_key.is_some(), ..self.link.clone() },
         }
     }
 
@@ -218,6 +242,19 @@ impl Inner {
     fn inspector(&self, window: WindowId) -> Option<String> {
         let (id, _) = self.logins.get(&window)?;
         self.settings.profiles.iter().find(|p| p.id == *id).map(|p| p.name.clone())
+    }
+
+    fn history_changed(&mut self) {
+        self.backup_due = true;
+        self.learn_cars();
+    }
+
+    fn learn_cars(&mut self) {
+        match self.store.as_ref().map(Store::history) {
+            Some(Ok(history)) => self.known = store::known(&history),
+            Some(Err(problem)) => self.save_error = Some(problem),
+            None => {}
+        }
     }
 
     fn save(&mut self) {
@@ -332,7 +369,7 @@ fn watch(app: AppHandle, shared: Shared) {
                     && let Some(kept) = keep_in_history(store, operation, &screen, &page.nodes)
                 {
                     match kept {
-                        Ok(()) => inner.backup_due = true,
+                        Ok(()) => inner.history_changed(),
                         Err(problem) => inner.save_error = Some(problem),
                     }
                     let _ = app.emit("state", inner.view());
@@ -370,7 +407,8 @@ fn watch(app: AppHandle, shared: Shared) {
                 } else {
                     inner.operations.get_mut(&window).and_then(|op| {
                         op.now = now_ms();
-                        let action = assist::next(&page.nodes, selected.as_deref(), op, &inner.board.cars);
+                        let action = assist::next(&page.nodes, selected.as_deref(), op, &inner.board.cars)
+                            .or_else(|| assist::recall(&page.nodes, op, &inner.known));
                         uploading |= photos && op.uploading().is_some();
                         action
                     })
@@ -481,6 +519,10 @@ fn perform(reader: &Reader, window: WindowId, page: &Page, action: Action) -> Re
         Action::Write { index, text } => {
             reader.write(page, index, &text)?;
             None
+        }
+        Action::OldCiv { index, text } => {
+            reader.write(page, index, &text)?;
+            Some("CIV din istoric. Verificați că este cel actual.".into())
         }
         Action::Press { index, then } => {
             // A dialog already open belongs to the inspector.
@@ -636,12 +678,113 @@ fn find_photos(app: AppHandle, shared: Shared) {
                 inner.save();
                 changed = true;
             }
+            changed |= file_scans(inner);
             if changed {
                 let _ = app.emit("state", inner.view());
             }
         }
         thread::sleep(PHOTOS_POLL);
     }
+}
+
+/// Takes in what the phone and the tablet send, once they were given a key.
+fn receive(app: AppHandle, shared: Shared) {
+    while lock(&shared).link_key.is_none() {
+        thread::sleep(Duration::from_secs(1));
+    }
+    thread::spawn(link::answer_searches);
+    let server = loop {
+        match link::listen(link::PORT) {
+            Ok(server) => break server,
+            Err(problem) => {
+                let mut inner = lock(&shared);
+                let text = format!("Nu pot primi de la telefon și tabletă: {problem}");
+                if inner.link.problem.as_ref() != Some(&text) {
+                    inner.link.problem = Some(text);
+                    let _ = app.emit("state", inner.view());
+                }
+            }
+        }
+        thread::sleep(Duration::from_secs(10));
+    };
+    lock(&shared).link.problem = None;
+    // More than one, so a device with a weak signal does not hold up the other.
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for request in server.incoming_requests() {
+                    let Some(key) = lock(&shared).link_key else { continue };
+                    link::answer(request, &key, |message, pages| {
+                        let result = take_in(&shared, message, &pages);
+                        let mut inner = lock(&shared);
+                        inner.link.last_seen = Some(now_ms());
+                        let _ = app.emit("state", inner.view());
+                        result
+                    });
+                }
+            });
+        }
+    });
+}
+
+fn take_in(shared: &Shared, message: link::Message, pages: &[Vec<u8>]) -> Result<(), String> {
+    let (failed, text) = match message {
+        link::Message::Hello => return Ok(()),
+        link::Message::Vin { vin } => {
+            let vin = vin.trim().to_uppercase();
+            if !screen::is_vin(&vin) {
+                return Err("VIN-ul nu este valid.".into());
+            }
+            let mut inner = lock(shared);
+            inner.store.as_mut().ok_or("Baza de date a asistentului nu se deschide.")?.photographed(&vin, now_ms())?;
+            inner.history_changed();
+            (false, format!("VIN primit: …{}. La Identificare scrieți ultimele 4.", screen::vin_end(&vin)))
+        }
+        link::Message::Scan { id, vin, .. } => {
+            // The pages are written without the lock, so SIRAR is followed meanwhile.
+            let inbox = lock(shared).inbox.clone();
+            let scan = inbox.add(&id, vin.as_deref(), pages, now_ms())?;
+            let mut inner = lock(shared);
+            inner.scans = inner.inbox.waiting(now_ms());
+            match &scan.vin {
+                _ if scan.filed_at.is_some() => return Ok(()),
+                Some(vin) => (false, format!("Diagnoză primită: …{}.", screen::vin_end(vin))),
+                None => {
+                    sirar::beep();
+                    (true, "Diagnoză primită fără VIN valid. Scrieți VIN-ul în „Diagnoze în așteptare”.".into())
+                }
+            }
+        }
+    };
+    let mut inner = lock(shared);
+    if !inner.note.as_ref().is_some_and(|n| n.running) {
+        inner.note = Some(Note { running: false, failed, text });
+    }
+    Ok(())
+}
+
+/// Moves the diagnosis reports whose car's folder is now known. True if there was any.
+fn file_scans(inner: &mut Inner) -> bool {
+    let mut changed = false;
+    for op in inner.operations.values_mut().filter(|op| !op.itp_saved) {
+        let (Some(vin), Some(folder)) = (op.vin.clone(), op.folder.clone()) else { continue };
+        for scan in inner.scans.iter().filter(|s| s.vin.as_ref() == Some(&vin)) {
+            let (failed, text) = match inner.inbox.file(scan, &folder.path, now_ms()) {
+                Ok(()) => (false, "Raportul de diagnoză este în dosarul mașinii.".to_string()),
+                // Tried again at the next look, but told once.
+                Err(problem) if op.once(&problem) => (true, problem),
+                Err(_) => continue,
+            };
+            changed = true;
+            if !inner.note.as_ref().is_some_and(|n| n.running) {
+                inner.note = Some(Note { running: false, failed, text });
+            }
+        }
+    }
+    if changed {
+        inner.scans = inner.inbox.waiting(now_ms());
+    }
+    changed
 }
 
 /// Copies the history to the chosen folder after every change, and brings back what a copy
@@ -705,7 +848,9 @@ fn copy_history(shared: &Shared, folder: &Path) -> Result<(usize, Option<String>
                 Some(format!("Copia găsită în dosar are altă parolă. Am păstrat-o cu numele {name}."))
             }
         };
-        (store.history()?, news)
+        let cars = store.history()?;
+        inner.known = store::known(&cars);
+        (cars, news)
     };
     backup::save(folder, &password, &cars)?;
     Ok((cars.len(), news))
@@ -1021,6 +1166,32 @@ fn set_backup_password(shared: State<Shared>, password: String) -> Result<View, 
     Ok(inner.view())
 }
 
+/// The QR code for the phone and the tablet. A fresh one shuts out the devices connected before.
+#[tauri::command]
+fn pairing_code(shared: State<Shared>, fresh: bool) -> Result<Vec<String>, String> {
+    let address = link::address().ok_or("Calculatorul nu este conectat la rețea.")?;
+    let mut inner = lock(&shared);
+    let key = match inner.link_key.filter(|_| !fresh) {
+        Some(key) => key,
+        None => {
+            let key = link::new_key()?;
+            settings::set_link_key(&link::key_text(&key))?;
+            inner.link_key = Some(key);
+            key
+        }
+    };
+    link::pairing_code(&key, address)
+}
+
+/// For a diagnosis report without a valid VIN, or with another car's.
+#[tauri::command]
+fn set_scan_vin(shared: State<Shared>, id: String, vin: String) -> Result<View, String> {
+    let mut inner = lock(&shared);
+    inner.inbox.set_vin(&id, &vin)?;
+    inner.scans = inner.inbox.waiting(now_ms());
+    Ok(inner.view())
+}
+
 #[tauri::command]
 fn run_login(app: AppHandle, shared: State<Shared>, id: u64) -> View {
     start_login(app, shared.inner().clone(), id);
@@ -1051,9 +1222,15 @@ pub fn run() {
         has_password: matches!(settings::backup_password(), Ok(Some(_))),
         ..Default::default()
     };
-    let shared: Shared = Arc::new(Mutex::new(Inner {
+    let link_key = settings::link_key().ok().flatten().and_then(|text| link::read_key(&text));
+    let mut inner = Inner {
         board: Board { cars },
         store,
+        known: Vec::new(),
+        scans: Vec::new(),
+        link_key,
+        link: LinkView::default(),
+        inbox: Inbox::new(dir.join("diagnosis")),
         operations: HashMap::new(),
         logins: HashMap::new(),
         no_stamp: HashSet::new(),
@@ -1072,7 +1249,10 @@ pub fn run() {
         save_error,
         full_size: None,
         dir,
-    }));
+    };
+    inner.learn_cars();
+    inner.scans = inner.inbox.waiting(now_ms());
+    let shared: Shared = Arc::new(Mutex::new(inner));
     tauri::Builder::default()
         // First, so a second start only brings back the window that is already running.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
@@ -1107,6 +1287,8 @@ pub fn run() {
             let (handle, state) = (app.handle().clone(), shared.clone());
             thread::spawn(move || find_photos(handle, state));
             let (handle, state) = (app.handle().clone(), shared.clone());
+            thread::spawn(move || receive(handle, state));
+            let (handle, state) = (app.handle().clone(), shared.clone());
             thread::spawn(move || back_up(handle, state));
 
             let open = MenuItem::with_id(app, "open", "Deschide", true, None::<&str>)?;
@@ -1135,6 +1317,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            set_scan_vin,
+            pairing_code,
             get_state,
             resize,
             remove_car,

@@ -37,7 +37,7 @@ Tauri 2 + Rust + React, like the other two apps in the suite. Interface in Roman
   - fills in brake and emission values read from the reports; selects "Rezultatele sunt
     conforme" for each only if the report says "Admis" and the values meet the RNTR 1 limits
   - shows every filled-in value against its RNTR 1 limit, also when the inspector changes it
-  - uploads the photos and reports, except the diagnosis report: one at a time, up to 3 tries
+  - uploads the photos and reports: one at a time, up to 3 tries
     each, with nothing to press. A click on the assistant does not stop it; another program in front does. `uploads.log`, next to `cars.db`, says how each went
   - fills in the plate, saves a screenshot of "ITP salvat", and renames every file in the car's
     folder to `CODE (1).jpg`, `CODE (2).png`… with the transaction code from that card. If a file was
@@ -45,7 +45,18 @@ Tauri 2 + Rust + React, like the other two apps in the suite. Interface in Roman
 
 It never presses "Caută", "Pasul următor", "Continuă" or "Salvează…". It tries each thing once
 per operation and leaves boxes that already have a value alone. If anything is missing or
-unclear it leaves it to the inspector and says so. It sends nothing over the network.
+unclear it leaves it to the inspector and says so.
+
+- **Phone and tablet** (Configurare, "Arată codul QR"): the Android app in `../vehicle-inspection-diagnosis`
+  sends VINs read from a photo and X-PRO5 diagnosis reports, as PNG pages. Received on port 47815
+  (TCP, and UDP to be found again when the PC's address changes), only from the local network, and
+  only once a QR code was made. Everything is encrypted with the key in that code. The assistant
+  itself sends nothing except its answers.
+  - a photographed VIN joins the history; at the Identificare the last 4 fill it in, and the CIV
+    typed there is remembered. For a car seen before, the last 4 fill in both. A new CIV replaces the old
+  - diagnosis pages wait in `diagnosis/` until the ITP shows the car's VIN and the folder is found
+    by the odometer. Page 1 goes to "Listing OBD", the next ones to "Listing suplimentar 1" and 2,
+    only if there is a "Listing OBD". Reports not matched are deleted after 30 days
 
 **Oprește** pauses everything except the login keys.
 
@@ -113,6 +124,8 @@ anyone at the unlocked PC can log in as any configured inspector.
 | `src-tauri/src/reports.rs`, `ocr.rs` | Read the equipment reports |
 | `src-tauri/src/folders.rs` | Finds the car's folder, picks and renames files |
 | `src-tauri/src/stamp.rs` | Stamps the reports for the inspector who logged in |
+| `src-tauri/src/link.rs` | Receives from the phone and the tablet |
+| `src-tauri/src/diagnosis.rs` | Keeps the diagnosis reports until their car's folder is known |
 | `src-tauri/src/store.rs` | The encrypted car database |
 | `src-tauri/src/backup.rs` | The password-protected copy of the history |
 | `src-tauri/src/probe.rs` | Masked structure reports |

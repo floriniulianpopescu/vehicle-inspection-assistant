@@ -21,7 +21,18 @@ export type Profile = {
   stationCertificate: string;
 };
 
+/** A diagnosis report from the tablet, waiting for the folder of its car. */
+export type Scan = {
+  /** The time of the scan: 2026-12-18_18-10-17. */
+  id: string;
+  vin: string | null;
+  pages: number;
+};
+
 export type View = {
+  scans: Scan[];
+  /** The phone and the tablet. */
+  link: { paired: boolean; lastSeen: number | null; problem: string | null };
   cars: Car[];
   /** Every open SIRAR window and what was recognized in it. */
   windows: { id: number; text: string; active: boolean }[];
@@ -64,6 +75,9 @@ export const api = {
   choosePhotosRoot: () => invoke<View>("choose_photos_root"),
   chooseBackupFolder: () => invoke<View>("choose_backup_folder"),
   setBackupPassword: (password: string) => invoke<View>("set_backup_password", { password }),
+  /** The rows of the QR code; # is dark. A fresh one shuts out the devices connected before. */
+  pairingCode: (fresh: boolean) => invoke<string[]>("pairing_code", { fresh }),
+  setScanVin: (id: string, vin: string) => invoke<View>("set_scan_vin", { id, vin }),
   login: (id: number) => invoke<View>("run_login", { id }),
   onState: (handler: (view: View) => void) => listen<View>("state", (e) => handler(e.payload)),
 };

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, type Car, type View } from "./api";
 import { Configure, keyLabel } from "./Configure";
+import { Scans } from "./Scans";
 
 const STATUS: Record<View["status"], { text: string; dot: string }> = {
   paused: { text: "Urmărirea SIRAR este oprită", dot: "bg-slate-400" },
@@ -263,6 +264,8 @@ export default function App() {
               {view.note.text}
             </p>
           )}
+
+          <Scans scans={view.scans} run={run} />
 
           {view.windows.length > 0 && (
             <section className="rounded border border-slate-200 bg-white px-2 py-1.5 text-xs">

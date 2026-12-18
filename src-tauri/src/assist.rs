@@ -12,6 +12,7 @@ use crate::folders::{self, CarFolder, Slot};
 use crate::limits::{self, Check, Facts, Verdict};
 use crate::login::only_button;
 use crate::reports::{Kind, Report};
+use crate::store::Known;
 use crate::screen::{Node, Process, Screen, civ_text, clean, labelled_boxes, normalize, recognize, vin_end};
 
 const BUTTON: i32 = 50000;
@@ -27,6 +28,8 @@ const CONFORM: &str = "rezultatele sunt conforme";
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Write { index: usize, text: String },
+    /// A CIV from an earlier inspection: the document may have been replaced since.
+    OldCiv { index: usize, text: String },
     Press { index: usize, then: Then },
     Open { index: usize },
     /// An answer in a list; `what` names the section for the inspector.
@@ -81,6 +84,8 @@ pub struct Operation {
     pub held_up: &'static str,
     copied_km: Option<String>,
     last_vin_box: String,
+    /// The VIN box held the same at the last two looks, so it is not being typed in.
+    vin_settled: bool,
     tried: HashSet<String>,
 }
 
@@ -167,6 +172,7 @@ fn search(nodes: &[Node], boxes: &[(usize, String)], op: &mut Operation, cars: &
     only_button(nodes, "cauta")?;
     let (civ, vin) = (clean(&nodes[civ_box].value), clean(&nodes[vin_box].value));
     let settled = std::mem::replace(&mut op.last_vin_box, vin.clone()) == vin;
+    op.vin_settled = settled;
     let waiting = || cars.iter().filter(|c| c.done_at.is_none()).filter_map(|c| Some((c.civ.as_ref()?, c.vin.as_ref()?)));
     let only = |mut found: Vec<(&String, &String)>| {
         found.dedup();
@@ -184,6 +190,44 @@ fn search(nodes: &[Node], boxes: &[(usize, String)], op: &mut Operation, cars: &
         return op.once(&format!("civ {vin}")).then_some(Action::Write { index: civ_box, text: civ_text(&whole) });
     }
     None
+}
+
+/// The same from all the cars ever seen, for what `next` could not complete from the cars waiting:
+/// VINs photographed for an Identificare, and cars back for another inspection. If more than
+/// one car ends in the typed 4, the inspector types the CIV.
+pub fn recall(nodes: &[Node], op: &mut Operation, known: &[Known]) -> Option<Action> {
+    let boxes = labelled_boxes(nodes);
+    let civ_box = boxes.iter().find(|(_, l)| l.contains("serie civ"))?.0;
+    let vin_box = boxes.iter().find(|(_, l)| l.contains("numar identificare"))?.0;
+    only_button(nodes, "cauta")?;
+    let (civ, vin) = (clean(&nodes[civ_box].value), clean(&nodes[vin_box].value));
+    let ending = op.vin_settled && vin.len() == 4;
+    if !vin.is_empty() && !ending {
+        return None;
+    }
+    let only = |fits: &dyn Fn(&Known) -> bool| {
+        let mut found = known.iter().filter(|k| fits(k));
+        found.next().filter(|_| found.next().is_none())
+    };
+    if civ.is_empty() {
+        let car = only(&|k| ending && k.vin.ends_with(&vin))?;
+        return match &car.civ {
+            // The VIN follows once the CIV is in.
+            Some(old) => op.once(&format!("civ {vin}")).then(|| {
+                let (index, text) = (civ_box, civ_text(old));
+                if op.process == Some(Process::Itp) { Action::Write { index, text } } else { Action::OldCiv { index, text } }
+            }),
+            None => op.once(&format!("vin of {vin}")).then(|| Action::Write { index: vin_box, text: car.vin.clone() }),
+        };
+    }
+    let has_civ = |k: &Known| k.civ.as_ref() == Some(&civ);
+    let car = if known.iter().any(has_civ) {
+        only(&has_civ).filter(|k| k.vin.ends_with(&vin))?
+    } else {
+        // A new CIV, for a photographed VIN or a car whose document was replaced.
+        only(&|k| ending && k.vin.ends_with(&vin))?
+    };
+    op.once(&format!("vin {civ}")).then(|| Action::Write { index: vin_box, text: car.vin.clone() })
 }
 
 fn printing(nodes: &[Node], names: &[String], op: &mut Operation) -> Option<Action> {
@@ -687,14 +731,28 @@ fn uploads(nodes: &[Node], names: &[String], op: &mut Operation) -> Option<Actio
         op.held_up = "the folder of the car is not known";
         return op.tell_no_folder();
     };
+    // The other pages go up only for a car that has a place for the first one.
+    let obd = names.iter().any(|n| folders::slot(n) == Some(Slot::Diagnosis))
+        || empty.iter().any(|(s, ..)| *s == Slot::Diagnosis);
+    if obd && op.did("uploaded Diagnosis") && !op.did("pages counted") {
+        op.once("pages counted");
+        let pages = folders::diagnosis_pages(&folder).len();
+        let places = 1 + (1..).take_while(|n| names.iter().any(|t| folders::slot(t) == Some(Slot::Extra(*n)))).count();
+        if places > 1 && pages > places {
+            return Some(Action::Tell(format!(
+                "Raportul de diagnoză are {pages} pagini, dar în SIRAR încap {places}. Restul sunt doar în dosar."
+            )));
+        }
+    }
     op.held_up = "no file for the empty slots";
     for (slot, button, title) in empty {
-        if slot == Slot::Diagnosis || !nodes[button].enabled || op.did(&format!("uploaded {slot:?}")) {
+        let extra = matches!(slot, Slot::Extra(_));
+        if extra && !obd || !nodes[button].enabled || op.did(&format!("uploaded {slot:?}")) {
             continue;
         }
         let Some(file) = folders::file_for(&folder, slot) else {
             // Looked for again: the picture may still arrive.
-            if op.once(&format!("missing {slot:?}")) {
+            if !extra && op.once(&format!("missing {slot:?}")) {
                 return Some(Action::Tell(format!("Nu găsesc în dosar poza pentru: {title}.")));
             }
             continue;
@@ -790,6 +848,47 @@ mod tests {
         next(&page("", "0001"), None, &mut op, &same);
         assert_eq!(next(&page("", "0001"), None, &mut op, &same), None);
         assert_eq!(next(&page("K123456", "ABCDEFG"), None, &mut Operation::default(), &cars), None);
+    }
+
+    #[test]
+    fn completes_the_search_from_all_the_cars() {
+        let page = |civ: &str, vin: &str| vec![edit("Serie CIV", civ), edit("Număr identificare", vin), button("Caută")];
+        let known = |civ: Option<&str>, vin: &str| Known { civ: civ.map(Into::into), vin: vin.into() };
+        let cars = [known(None, VIN), known(Some("L999999"), "WVWZZZ1JZ3W000002")];
+        let look = |page: &[Node], op: &mut Operation, known: &[Known]| next(page, None, op, &[]).or_else(|| recall(page, op, known));
+
+        // Photographed: the VIN at once, whether the CIV is typed before or after.
+        let mut op = Operation::default();
+        assert_eq!(look(&page("", "0001"), &mut op, &cars), None, "may still be typing");
+        assert_eq!(look(&page("", "0001"), &mut op, &cars), write(1, VIN));
+        assert_eq!(look(&page("", "0001"), &mut op, &cars), None);
+        let mut op = Operation::default();
+        look(&page("K123456", "0001"), &mut op, &cars);
+        assert_eq!(look(&page("K123456", "0001"), &mut op, &cars), write(1, VIN));
+
+        // Back for another inspection: the old CIV, then the VIN.
+        let mut op = Operation::default();
+        look(&page("", "0002"), &mut op, &cars);
+        assert_eq!(look(&page("", "0002"), &mut op, &cars), Some(Action::OldCiv { index: 0, text: "L-999999".into() }));
+        assert_eq!(look(&page("L-999999", "0002"), &mut op, &cars), write(1, "WVWZZZ1JZ3W000002"));
+        // With a new CIV typed over it.
+        let mut op = Operation::default();
+        look(&page("M111111", "0002"), &mut op, &cars);
+        assert_eq!(look(&page("M111111", "0002"), &mut op, &cars), write(1, "WVWZZZ1JZ3W000002"));
+        assert_eq!(look(&page("L999999", ""), &mut Operation::default(), &cars), write(1, "WVWZZZ1JZ3W000002"));
+
+        // Two cars end the same: only the CIV tells which.
+        let same = [known(Some("K123456"), VIN), known(Some("L999999"), "TMBZZZ1JZ3W000001")];
+        let mut op = Operation::default();
+        look(&page("", "0001"), &mut op, &same);
+        assert_eq!(look(&page("", "0001"), &mut op, &same), None);
+        assert_eq!(look(&page("M111111", "0001"), &mut op, &same), None);
+        assert_eq!(look(&page("L999999", "0001"), &mut op, &same), write(1, "TMBZZZ1JZ3W000001"));
+        // The CIV belongs to another VIN than the one typed, or a whole VIN is there.
+        let mut op = Operation::default();
+        look(&page("L999999", "0001"), &mut op, &cars);
+        assert_eq!(look(&page("L999999", "0001"), &mut op, &cars), None);
+        assert_eq!(look(&page("L999999", VIN), &mut Operation::default(), &cars), None);
     }
 
     /// How many looks it takes until the assistant does something.
@@ -1065,7 +1164,10 @@ mod tests {
         assert_eq!(next(&page, None, &mut op, &[]), Some(Action::Press { index: 2, then: Then::Upload("f.png".into()) }));
         assert_eq!(next(&page, None, &mut op, &[]), None);
         page[2] = button("Vizualizează");
-        assert!(matches!(next(&page, None, &mut op, &[]), Some(Action::Tell(_))));
+        for what in ["listing obd", "odometru"] {
+            let Some(Action::Tell(text)) = next(&page, None, &mut op, &[]) else { panic!("{what}") };
+            assert!(text.contains(what), "{text}");
+        }
         assert_eq!(next(&page, None, &mut op, &[]), None);
     }
 
@@ -1098,6 +1200,8 @@ mod tests {
             ("listing poluare", true),
             ("listing OBD", true),
             ("listing poluare altele", false),
+            ("listing suplimentar 1", false),
+            ("listing suplimentar 2", false),
         ];
         let mut page = vec![button("Pasul următor"), at(50020, "Capturi foto vehicul")];
         for (title, required) in slots {
@@ -1124,8 +1228,12 @@ mod tests {
             ("odometru", "odometru.jpg"),
             ("listing frânare", "f.png"),
             ("listing poluare", "g.png"),
+            ("listing OBD", "2026-12-18_18-10-17_1.png"),
+            ("listing suplimentar 1", "2026-12-18_18-10-17_2.png"),
+            ("listing suplimentar 2", "2026-12-18_18-10-17_3.png"),
         ];
-        for (_, file) in &all[..4] {
+        // An earlier scan of the same car stays in the folder.
+        for file in all.iter().map(|(_, file)| *file).chain(["2026-12-18_09-00-00_1.png"]) {
             std::fs::write(root.path().join(file), "").unwrap();
         }
         let folder = CarFolder { path: root.path().into(), ..folder("Admis") };
@@ -1147,6 +1255,31 @@ mod tests {
         assert_eq!(next(&photo_page(&filled[1..]), None, &mut op, &[]), None);
         assert_eq!(next(&photo_page(&filled[..5]), None, &mut op, &[]), None);
         assert_eq!(op.uploading(), None);
+    }
+
+    #[test]
+    fn diagnosis_pages_go_up_only_with_an_obd_slot_and_the_rest_is_told() {
+        let root = tempfile::tempdir().unwrap();
+        for page in 1..=4 {
+            std::fs::write(root.path().join(format!("2026-12-18_18-10-17_{page}.png")), "").unwrap();
+        }
+        let start = || Operation {
+            folder: Some(CarFolder { path: root.path().into(), plate: None, reports: Vec::new() }),
+            ..Default::default()
+        };
+        let slots = |titles: &[&str]| -> Vec<Node> {
+            titles.iter().flat_map(|t| [at(50020, &format!("Captură foto {t}")), button("Încarcă")]).collect()
+        };
+        let extras = ["listing suplimentar 1", "listing suplimentar 2"];
+        assert_eq!(next(&slots(&extras), None, &mut start(), &[]), None);
+
+        let mut op = start();
+        let mut page = slots(&["listing OBD", extras[0], extras[1]]);
+        assert!(matches!(next(&page, None, &mut op, &[]), Some(Action::Press { index: 1, .. })));
+        page[1] = button("Vizualizează");
+        let Some(Action::Tell(text)) = next(&page, None, &mut op, &[]) else { panic!("not told") };
+        assert!(text.contains("4 pagini") && text.contains("încap 3"), "{text}");
+        assert!(matches!(next(&page, None, &mut op, &[]), Some(Action::Press { index: 3, .. })));
     }
 
     #[test]

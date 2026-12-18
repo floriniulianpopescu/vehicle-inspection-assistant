@@ -1,5 +1,6 @@
 import { useState, type KeyboardEvent } from "react";
 import { api, type Profile, type View } from "./api";
+import { Link } from "./Link";
 
 const EMPTY: Profile = {
   id: 0,
@@ -198,6 +199,7 @@ export function Configure({ view, onChange }: { view: View; onChange: (view: Vie
         >
           {photosRoot ? "Schimbă dosarul" : "Alege dosarul"}
         </button>
+        <Link view={view} onChange={onChange} />
         <Backup view={view} onChange={onChange} />
         {error && (
           <p role="alert" className="rounded bg-red-100 px-2 py-1 text-xs text-red-800">

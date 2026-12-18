@@ -1,6 +1,7 @@
 //! The car database. Each row is encrypted for the current Windows user, because it
 //! holds the CIV and VIN of the cars waiting for their ITP, and of all the earlier ones.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
@@ -20,6 +21,32 @@ pub struct PastCar {
     pub itp_at: Option<i64>,
     /// "Cod tranzacție" of the ITP.
     pub code: Option<String>,
+    /// When its VIN was last photographed with the phone.
+    #[serde(default)]
+    pub photographed_at: Option<i64>,
+}
+
+/// What the search boxes can be completed with: each VIN once, with its newest CIV.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Known {
+    pub civ: Option<String>,
+    pub vin: String,
+}
+
+/// From the history, newest first.
+pub fn known(history: &[PastCar]) -> Vec<Known> {
+    let mut cars: Vec<Known> = Vec::new();
+    let mut places: HashMap<&str, usize> = HashMap::new();
+    for car in history {
+        let place = *places.entry(&car.vin).or_insert_with(|| {
+            cars.push(Known { civ: None, vin: car.vin.clone() });
+            cars.len() - 1
+        });
+        if cars[place].civ.is_none() {
+            cars[place].civ = car.civ.clone();
+        }
+    }
+    cars
 }
 
 pub struct Store {
@@ -80,7 +107,7 @@ impl Store {
         };
         let mut cars: Vec<PastCar> = rows.into_iter().filter_map(open).collect();
         // Cars brought back from a backup are older than their number says.
-        cars.sort_by_key(|car| std::cmp::Reverse(car.itp_at.max(car.identified_at)));
+        cars.sort_by_key(|car| std::cmp::Reverse(car.itp_at.max(car.identified_at).max(car.photographed_at)));
         Ok(cars)
     }
 
@@ -88,6 +115,13 @@ impl Store {
     pub fn identified(&mut self, civ: Option<&str>, vin: &str, at: i64) -> Result<(), String> {
         let mut car = self.unfinished(civ, vin)?;
         car.identified_at = Some(at);
+        self.keep(&car)
+    }
+
+    /// Its VIN was photographed. The CIV comes with the Identificare.
+    pub fn photographed(&mut self, vin: &str, at: i64) -> Result<(), String> {
+        let mut car = self.unfinished(None, vin)?;
+        car.photographed_at = Some(at);
         self.keep(&car)
     }
 
@@ -107,7 +141,9 @@ impl Store {
         let here = self.history()?;
         let same = |a: &PastCar, b: &PastCar| {
             a.vin == b.vin
-                && (a.identified_at.is_some() && a.identified_at == b.identified_at || a.code.is_some() && a.code == b.code)
+                && (a.identified_at.is_some() && a.identified_at == b.identified_at
+                    || a.code.is_some() && a.code == b.code
+                    || a.photographed_at.is_some() && a.photographed_at == b.photographed_at)
         };
         let mut count = 0;
         // Oldest first, as they were.
@@ -128,6 +164,7 @@ impl Store {
             identified_at: None,
             itp_at: None,
             code: None,
+            photographed_at: None,
         });
         if let Some(civ) = civ {
             car.civ = Some(civ.to_string());
@@ -189,6 +226,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_photographed_vin_gets_its_civ_and_a_new_civ_replaces_the_old() {
+        const A: &str = "WVWZZZ1JZ3W000001";
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let now = |store: &Store| {
+            let history = store.history().unwrap();
+            (history.len(), known(&history).into_iter().map(|k| k.civ).collect::<Vec<_>>())
+        };
+        store.photographed(A, 10).unwrap();
+        store.photographed(A, 11).unwrap();
+        assert_eq!(now(&store), (1, vec![None]));
+        store.identified(Some("K123456"), A, 20).unwrap();
+        assert_eq!(now(&store), (1, vec![Some("K123456".into())]));
+        store.itp_saved(None, A, 30, "AB12CD34EF").unwrap();
+        // The next inspection: known from the photo on, then with another CIV.
+        store.photographed(A, 40).unwrap();
+        assert_eq!(now(&store), (2, vec![Some("K123456".into())]));
+        store.identified(Some("L999999"), A, 50).unwrap();
+        assert_eq!(now(&store), (2, vec![Some("L999999".into())]));
+
+        // A photo alone comes back from a backup only once.
+        let history = store.history().unwrap();
+        let photo = PastCar { id: 0, civ: None, identified_at: None, itp_at: None, code: None, photographed_at: Some(5), ..history[0].clone() };
+        assert_eq!(store.merge(std::slice::from_ref(&photo)), Ok(1));
+        assert_eq!(store.merge(&[photo]), Ok(0));
+    }
+
+    #[test]
     fn history_keeps_each_car_once_per_itp() {
         const A: &str = "WVWZZZ1JZ3W000001";
         let dir = tempfile::tempdir().unwrap();
@@ -212,6 +277,7 @@ mod tests {
             identified_at: Some(30),
             itp_at: Some(40),
             code: Some("AB12CD34EF".into()),
+            photographed_at: None,
         };
         assert_eq!(all[0], first);
         // Back the next year.

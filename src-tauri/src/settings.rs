@@ -106,6 +106,23 @@ pub fn set_backup_password(password: &str) -> Result<(), String> {
     backup_entry()?.set_password(password).map_err(credential_error)
 }
 
+/// The key shared with the phone and the tablet, once there is one.
+pub fn link_key() -> Result<Option<String>, String> {
+    match link_entry()?.get_password() {
+        Ok(key) => Ok(Some(key)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(credential_error(e)),
+    }
+}
+
+pub fn set_link_key(key: &str) -> Result<(), String> {
+    link_entry()?.set_password(key).map_err(credential_error)
+}
+
+fn link_entry() -> Result<keyring::Entry, String> {
+    keyring::Entry::new(SERVICE, "telefon/cheie").map_err(credential_error)
+}
+
 fn backup_entry() -> Result<keyring::Entry, String> {
     keyring::Entry::new(SERVICE, "copie/parola").map_err(credential_error)
 }

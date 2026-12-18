@@ -130,7 +130,7 @@ mod tests {
 
     fn car(id: i64, vin: &str) -> PastCar {
         let code = Some("AB12CD34EF".to_string());
-        PastCar { id, civ: Some("K123456".into()), vin: vin.into(), identified_at: Some(id), itp_at: None, code }
+        PastCar { id, civ: Some("K123456".into()), vin: vin.into(), identified_at: Some(id), itp_at: None, code, photographed_at: None }
     }
 
     #[test]

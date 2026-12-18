@@ -7,6 +7,7 @@ use std::time::SystemTime;
 
 use chrono::{Datelike, NaiveDate};
 
+use crate::diagnosis;
 use crate::reports::{self, Kind, Report, Word, is_plate};
 use crate::screen::normalize;
 
@@ -197,7 +198,10 @@ pub enum Slot {
     GasReport,
     /// Emissions on GPL, GNC or GNL.
     AltFuelReport,
+    /// Page 1 of the diagnosis report.
     Diagnosis,
+    /// "Listing suplimentar" 1, 2...: the next pages of it.
+    Extra(usize),
 }
 
 /// Which picture an upload slot asks for, from the text around its button.
@@ -211,6 +215,10 @@ pub fn slot(text: &str) -> Option<Slot> {
     ];
     if let Some((_, slot)) = TITLES.iter().find(|(title, _)| text.contains(title)) {
         return Some(*slot);
+    }
+    if let Some((_, number)) = text.split_once("listing suplimentar") {
+        let number = number.trim_start_matches(|c: char| !c.is_ascii_digit()).chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()?;
+        return (number > 0).then_some(Slot::Extra(number));
     }
     let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
     Some(if has(&["obd", "diagnoz", "diagnostic"]) {
@@ -246,6 +254,10 @@ pub fn alternative(fuel: &str) -> bool {
     ["gpl", "gnc", "gnl", "lpg", "cng", "lng"].iter().any(|f| fuel.contains(f))
 }
 
+pub fn diagnosis_pages(folder: &CarFolder) -> Vec<PathBuf> {
+    diagnosis::newest(&images(&folder.path))
+}
+
 pub fn file_for(folder: &CarFolder, slot: Slot) -> Option<PathBuf> {
     let report = |fits: &dyn Fn(&Report) -> bool| folder.report(fits).map(|(file, _)| file.clone());
     // The tablet's own file name, or else the only one like it. "stand frane" and "stand-frane"
@@ -268,7 +280,8 @@ pub fn file_for(folder: &CarFolder, slot: Slot) -> Option<PathBuf> {
             report(&|r| r.kind == Kind::Gas && !alternative(&r.fuel)).or_else(|| report(&|r| r.kind == Kind::Smoke))
         }
         Slot::AltFuelReport => report(&|r| r.kind == Kind::Gas && alternative(&r.fuel)),
-        Slot::Diagnosis => None,
+        Slot::Diagnosis => diagnosis_pages(folder).into_iter().next(),
+        Slot::Extra(number) => diagnosis_pages(folder).into_iter().nth(number),
     }
 }
 
@@ -407,6 +420,19 @@ mod tests {
         }
         assert_eq!(file_for(&folder, slot("listing poluare gpl/gnc/gnl").unwrap()), None);
         assert_eq!(file_for(&folder, slot("listing obd").unwrap()), None);
+        for page in ["1", "2", "3"] {
+            put(root.path(), &format!("B01ABC/2026-12-18_18-10-17_{page}.png"), "");
+        }
+        for (text, file) in [
+            ("captura foto listing obd", "2026-12-18_18-10-17_1.png"),
+            ("captura foto listing suplimentar 1", "2026-12-18_18-10-17_2.png"),
+            ("listing suplimentar 2 fotografie optionala", "2026-12-18_18-10-17_3.png"),
+        ] {
+            assert_eq!(name(&file_for(&folder, slot(text).unwrap()).unwrap()), file, "{text}");
+        }
+        assert_eq!(file_for(&folder, slot("listing suplimentar 3").unwrap()), None);
+        // A photo of the vehicle, not a listing.
+        assert_eq!(slot("captura foto suplimentara 1"), None);
         assert_eq!(slot("altceva"), None);
         assert_eq!(slot("captura foto listing poluare altele"), None);
         assert_eq!(slot("captura foto listing poluare fotografie obligatorie"), Some(Slot::GasReport));

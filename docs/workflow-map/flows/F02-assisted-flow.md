@@ -51,7 +51,9 @@ Inside the folder of the current day, per plate. Photos by name `[verbal]` 2026-
 `ansamblu_vehicul.jpg` ("Captură foto la finalul ITP cu ansamblu vehicul cu ecusonul vizibil"),
 `stand_frane.jpg` ("zona stand frânare"), `compartiment_motor.jpg`, `odometru.jpg`. Report pictures are recognized by their text:
 "Stand frână - SFR1" (brakes), "Analizor gaze - AG001" or "Opacimetru - OP001" (emissions), and "Raport de diagnostic
-al vehiculului" (OBD; not uploaded in T10) `[verbal]` — low.
+al vehiculului" (OBD). Since 2026-12-18 its pages are uploaded in T10: page 1 to "Listing OBD", the next
+to "Listing suplimentar 1" and 2 `[verbal]` — low: the recorded page shows "Captură foto suplimentară 1",
+not yet a "Listing suplimentar".
 
 ## Several cars at once
 
