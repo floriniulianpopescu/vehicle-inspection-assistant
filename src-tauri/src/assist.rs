@@ -91,7 +91,9 @@ impl Operation {
             Some(Process::Itp) => "ITP".to_string(),
             None => "Nicio operațiune".to_string(),
         }];
-        if let Some(vin) = &self.vin {
+        if let Some(civ) = &self.civ {
+            parts.push(format!("CIV {}", civ_text(civ)));
+        } else if let Some(vin) = &self.vin {
             parts.push(format!("serie …{}", &vin[vin.len().saturating_sub(6)..]));
         }
         if let Some(km) = self.km {
@@ -613,7 +615,7 @@ mod tests {
         at(50000, name)
     }
     fn car(id: u64, civ: &str, vin: &str) -> Car {
-        Car { id, label: String::new(), civ: Some(civ.into()), vin: Some(vin.into()), ready_at: 0, alerted: false, done_at: None }
+        Car { id, civ: Some(civ.into()), vin: Some(vin.into()), ready_at: 0, alerted: false, done_at: None }
     }
     fn folder(result: &str) -> CarFolder {
         let report = |w: Vec<reports::Word>| reports::parse(&w).unwrap();

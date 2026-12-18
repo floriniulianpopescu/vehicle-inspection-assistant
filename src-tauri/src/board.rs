@@ -22,10 +22,9 @@ const SAME_SAVE_MS: i64 = 60_000;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Car {
     pub id: u64,
-    /// The plate, typed by the inspector or found with the photos. Empty until then.
-    pub label: String,
-    /// Kept until the ITP is saved, to fill in the second search.
+    /// The car's name in the list, for as long as it is there.
     pub civ: Option<String>,
+    /// Kept until the ITP is saved, to fill in the second search.
     pub vin: Option<String>,
     pub ready_at: i64,
     pub alerted: bool,
@@ -122,7 +121,6 @@ impl Board {
     fn finish(&mut self, op: &Operation, now: i64) -> bool {
         let Some(car) = self.current(op) else { return false };
         car.done_at = Some(now);
-        car.civ = None;
         car.vin = None;
         true
     }
@@ -131,7 +129,6 @@ impl Board {
         let id = self.cars.iter().map(|c| c.id).max().unwrap_or(0) + 1;
         self.cars.push(Car {
             id,
-            label: String::new(),
             civ: None,
             vin: None,
             ready_at,
@@ -140,12 +137,6 @@ impl Board {
         });
         let last = self.cars.len() - 1;
         &mut self.cars[last]
-    }
-
-    pub fn rename(&mut self, id: u64, label: &str) {
-        if let Some(car) = self.cars.iter_mut().find(|c| c.id == id) {
-            car.label = tidy(label);
-        }
     }
 
     pub fn remove(&mut self, id: u64) {
@@ -181,10 +172,6 @@ fn note_car(op: &mut Operation, screen: &Screen, nodes: &[Node]) {
         op.vin = Some(number.clone());
     }
     op.unsure_vin = Some(number);
-}
-
-fn tidy(label: &str) -> String {
-    label.trim().chars().take(30).collect::<String>().to_uppercase()
 }
 
 #[cfg(test)]
@@ -239,7 +226,7 @@ mod tests {
         assert!(see(&mut board, &mut one, Screen::ItpSaved, 25 * MIN));
         assert!(!see(&mut board, &mut one, Screen::ItpSaved, 25 * MIN + 1000));
         assert!(board.cars[0].done_at.is_some() && board.cars[1].done_at.is_none());
-        assert_eq!((&board.cars[0].civ, &board.cars[0].vin), (&None, &None), "forgotten once saved");
+        assert_eq!((board.cars[0].civ.as_deref(), &board.cars[0].vin), (Some("K123456"), &None), "only the VIN is forgotten");
         board.tick(31 * MIN);
         assert_eq!(board.cars.len(), 1);
     }

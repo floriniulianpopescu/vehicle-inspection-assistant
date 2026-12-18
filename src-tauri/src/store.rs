@@ -97,20 +97,22 @@ mod tests {
     #[test]
     fn cars_survive_a_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let car = |id: u64, label: &str| Car {
+        let car = |id: u64, civ: &str| Car {
             id,
-            label: label.into(),
-            civ: Some("K123456".into()),
+            civ: Some(civ.into()),
             vin: None,
             ready_at: 120_000,
             alerted: false,
             done_at: None,
         };
-        let cars = [car(1, "B 01 ABC"), car(2, "B 02 ABC")];
+        let cars = [car(1, "K123456"), car(2, "L999999")];
         Store::open(dir.path()).unwrap().save(&cars).unwrap();
         let mut again = Store::open(dir.path()).unwrap();
         assert_eq!(again.load().unwrap(), cars);
         again.save(&cars[..1]).unwrap();
         assert_eq!(again.load().unwrap().len(), 1);
+        // Saved by an earlier version, which also had a name.
+        let old = r#"{"id":1,"label":"B 01 ABC","civ":"K123456","vin":null,"ready_at":120000,"alerted":false,"done_at":null}"#;
+        assert_eq!(serde_json::from_str::<Car>(old).unwrap(), cars[0]);
     }
 }

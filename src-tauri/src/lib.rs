@@ -114,7 +114,7 @@ struct Photos {
 #[serde(rename_all = "camelCase")]
 struct CarView {
     id: u64,
-    label: String,
+    civ: Option<String>,
     chassis_end: Option<String>,
     ready_at: i64,
     done_at: Option<i64>,
@@ -158,7 +158,7 @@ impl Inner {
                 .filter(|c| now_ms() - c.ready_at < LISTED_MS)
                 .map(|c| CarView {
                     id: c.id,
-                    label: c.label.clone(),
+                    civ: c.civ.as_deref().map(screen::civ_text),
                     chassis_end: c.vin.as_ref().map(|v| v[v.len().saturating_sub(6)..].to_string()),
                     ready_at: c.ready_at,
                     done_at: c.done_at,
@@ -457,11 +457,6 @@ fn find_photos(app: AppHandle, shared: Shared) {
                     continue;
                 }
                 op.folder = Some(folder.clone());
-                if let (Some(car), Some(plate)) = (inner.board.current(op), &folder.plate)
-                    && car.label.is_empty()
-                {
-                    car.label = plate.clone();
-                }
                 inner.save();
                 changed = true;
             }
@@ -684,11 +679,6 @@ fn resize(window: WebviewWindow, shared: State<Shared>, height: Option<f64>) -> 
 }
 
 #[tauri::command]
-fn rename_car(shared: State<Shared>, id: u64, label: String) -> View {
-    change(&shared, |board| board.rename(id, &label))
-}
-
-#[tauri::command]
 fn remove_car(shared: State<Shared>, id: u64) -> View {
     change(&shared, |board| board.remove(id))
 }
@@ -842,7 +832,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_state,
             resize,
-            rename_car,
             remove_car,
             set_watching,
             set_reporting,

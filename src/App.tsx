@@ -27,16 +27,12 @@ function countdown(ms: number) {
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+/** Always the CIV; the end of the VIN only if the CIV was not read. */
+const carName = (car: Car) => car.civ ?? (car.chassisEnd ? `Serie …${car.chassisEnd}` : "Mașină");
+
 function CarRow({ car, now, run }: { car: Car; now: number; run: (call: Promise<View>) => void }) {
-  const [draft, setDraft] = useState<string | null>(null);
   const done = car.doneAt !== null;
   const ready = !done && car.readyAt <= now;
-  const hint = car.chassisEnd ? `Serie …${car.chassisEnd}` : "Nr. înmatriculare";
-
-  const save = () => {
-    if (draft !== null && draft.trim().toUpperCase() !== car.label) run(api.rename(car.id, draft));
-    setDraft(null);
-  };
 
   return (
     <li
@@ -45,23 +41,14 @@ function CarRow({ car, now, run }: { car: Car; now: number; run: (call: Promise<
       } ${done ? "opacity-60" : ""}`}
     >
       <div className="min-w-0 flex-1">
-        <input
-          aria-label="Nume mașină"
-          className="w-full rounded bg-transparent px-1 font-semibold uppercase outline-none placeholder:font-normal placeholder:normal-case placeholder:text-slate-500 focus:bg-slate-100"
-          value={draft ?? car.label}
-          placeholder={hint}
-          maxLength={30}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={save}
-          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-        />
+        <p className="truncate px-1 font-semibold select-text">{carName(car)}</p>
         <p className="truncate px-1 text-xs text-slate-600">
           {done
             ? "ITP salvat"
             : ready
               ? `Disponibilă din ${clock(car.readyAt)}`
               : `Disponibilă la ${clock(car.readyAt)}`}
-          {car.label && car.chassisEnd ? `, serie …${car.chassisEnd}` : ""}
+          {car.civ && car.chassisEnd ? `, serie …${car.chassisEnd}` : ""}
         </p>
       </div>
       {!done && (
@@ -145,9 +132,7 @@ function Compact({
                 ready ? "border-emerald-600 bg-emerald-50" : "border-slate-200 bg-white"
               }`}
             >
-              <span className="min-w-0 flex-1 truncate font-semibold">
-                {car.label || (car.chassisEnd ? `…${car.chassisEnd}` : "Mașină")}
-              </span>
+              <span className="min-w-0 flex-1 truncate font-semibold">{carName(car)}</span>
               <span className={`text-lg font-semibold tabular-nums ${ready ? "text-emerald-700" : "text-slate-800"}`}>
                 {ready ? "ITP" : countdown(car.readyAt - now)}
               </span>
