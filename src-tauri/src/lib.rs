@@ -74,6 +74,8 @@ struct Inner {
     store: Option<Store>,
     /// What each SIRAR window is doing.
     operations: HashMap<WindowId, Operation>,
+    /// The same, as last shown.
+    windows: Vec<WindowView>,
     settings: Settings,
     photos: Photos,
     /// The last thing the assistant did or could not do.
@@ -113,10 +115,20 @@ struct CarView {
     done_at: Option<i64>,
 }
 
+/// One open SIRAR window.
+#[derive(Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowView {
+    id: WindowId,
+    text: String,
+    active: bool,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct View {
     cars: Vec<CarView>,
+    windows: Vec<WindowView>,
     profiles: Vec<Profile>,
     photos_root: Option<String>,
     photos: Photos,
@@ -147,6 +159,7 @@ impl Inner {
                     done_at: c.done_at,
                 })
                 .collect(),
+            windows: self.windows.clone(),
             profiles: self.settings.profiles.clone(),
             photos_root: self.settings.photos_root.as_ref().map(|p| p.to_string_lossy().into_owned()),
             photos: self.photos.clone(),
@@ -298,6 +311,21 @@ fn watch(app: AppHandle, shared: Shared) {
         {
             let mut inner = lock(&shared);
             inner.operations.retain(|w, _| windows.contains(w));
+            let mut shown: Vec<WindowView> = inner
+                .operations
+                .iter()
+                .map(|(id, op)| WindowView { id: *id, text: op.describe(), active: front == Some(*id) })
+                .collect();
+            // While the inspector is in another program, the last SIRAR window stays marked.
+            if front.is_none() {
+                let last = inner.windows.iter().find(|w| w.active).map(|w| w.id);
+                shown.iter_mut().for_each(|w| w.active = last == Some(w.id));
+            }
+            shown.sort_by_key(|w| w.id);
+            if inner.windows != shown {
+                inner.windows = shown;
+                let _ = app.emit("state", inner.view());
+            }
             if inner.watching == watching && inner.status != status {
                 inner.status = status;
                 let _ = app.emit("state", inner.view());
@@ -369,6 +397,14 @@ fn find_photos(app: AppHandle, shared: Shared) {
             }
             (inner.settings.photos_root.clone().filter(|_| inner.watching), wanted)
         };
+        if root.is_none() {
+            let mut inner = lock(&shared);
+            for (window, ..) in &wanted {
+                if let Some(op) = inner.operations.get_mut(window) {
+                    op.no_folder = Some("Alegeți dosarul de poze în Configurare.".into());
+                }
+            }
+        }
         if let Some(root) = root {
             let today = Local::now().date_naive();
             let mut dates = vec![today];
@@ -394,8 +430,22 @@ fn find_photos(app: AppHandle, shared: Shared) {
             let mut changed = inner.photos != photos;
             inner.photos = photos;
             for (window, km, vin, _) in wanted {
-                let Ok(folder) = folders::find(&cars, km, vin.as_deref()) else { continue };
                 let Some(op) = inner.operations.get_mut(&window).filter(|op| op.km == Some(km)) else { continue };
+                let folder = match folders::find(&cars, km, vin.as_deref()) {
+                    Ok(folder) => folder,
+                    Err(count) => {
+                        op.no_folder = Some(if let Some(problem) = &inner.photos.problem {
+                            problem.clone()
+                        } else if cars.is_empty() {
+                            "Nu găsesc dosarul zilei de azi sau este gol.".into()
+                        } else if count == 0 {
+                            format!("Niciun dosar de azi nu are rapoarte cu {km} km.")
+                        } else {
+                            format!("{count} dosare au rapoarte cu {km} km.")
+                        });
+                        continue;
+                    }
+                };
                 op.folder = Some(folder.clone());
                 if let (Some(car), Some(plate)) = (inner.board.current(op), &folder.plate)
                     && car.label.is_empty()
@@ -677,6 +727,7 @@ pub fn run() {
         board: Board { cars },
         store,
         operations: HashMap::new(),
+        windows: Vec::new(),
         photos: Photos::default(),
         settings: load_file(&dir, "settings"),
         note: None,

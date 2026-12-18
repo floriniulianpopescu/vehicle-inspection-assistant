@@ -184,6 +184,20 @@ export default function App() {
             </p>
           )}
 
+          {view.windows.length > 0 && (
+            <section className="rounded border border-slate-200 bg-white px-2 py-1.5 text-xs">
+              <h2 className="font-semibold">Ferestre SIRAR ({view.windows.length})</h2>
+              <ul className="mt-0.5 space-y-0.5 text-slate-700">
+                {view.windows.map((window) => (
+                  <li key={window.id} className={window.active ? "font-semibold text-slate-900" : ""}>
+                    {window.text}
+                    {window.active && " (activă)"}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
           {view.checks.length > 0 && (
             <section className="rounded border border-slate-200 bg-white px-2 py-1.5 text-xs">
               <h2 className="font-semibold">Limite RNTR 1</h2>

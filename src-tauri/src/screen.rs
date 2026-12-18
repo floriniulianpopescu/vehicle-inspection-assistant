@@ -31,6 +31,8 @@ pub struct Node {
 pub enum Screen {
     /// Login or certificate choice. Field values must not be read here.
     Login,
+    /// "Operațiuni SITP", where an operation is chosen.
+    Menu,
     Search,
     /// The "Timp rămas" dialog, with the seconds left.
     Timer { seconds_left: i64 },
@@ -43,6 +45,7 @@ impl Screen {
     pub fn id(&self) -> &'static str {
         match self {
             Screen::Login => "login",
+            Screen::Menu => "menu",
             Screen::Search => "search",
             Screen::Timer { .. } => "timer",
             Screen::IdentificationSaved => "identification-saved",
@@ -83,16 +86,53 @@ pub fn recognize(nodes: &[Node]) -> Screen {
     if let Some(seconds_left) = time_left(&names) {
         return Screen::Timer { seconds_left };
     }
-    if has("itp salvat") && has("cod tranzactie") {
+    if has("itp salvat") {
         return Screen::ItpSaved;
     }
-    if has("identificare salvata") || has("tipareste raport itp") {
+    if has("identificare salvata") {
         return Screen::IdentificationSaved;
+    }
+    // The card after an ITP may offer its report too; that is not an Identificare.
+    if has("tipareste raport itp") && has("cod tranzactie") {
+        return Screen::ItpSaved;
+    }
+    let button = |label: &str| nodes.iter().zip(&names).any(|(n, name)| n.control_type == 50000 && name == label);
+    if has("operatiuni sitp") && button("identificare") && button("itp") {
+        return Screen::Menu;
     }
     if has("serie civ") && has("numar identificare") && has("cauta") {
         return Screen::Search;
     }
     Screen::Unknown
+}
+
+/// The two operations of a car. The ITP is possible only 20 minutes after the Identificare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Process {
+    Identification,
+    Itp,
+}
+
+/// Which operation a page belongs to, if it says so: the search by its title, the later
+/// pages by their own texts.
+pub fn process(screen: &Screen, nodes: &[Node]) -> Option<Process> {
+    let has = |fits: &dyn Fn(&str) -> bool| nodes.iter().any(|n| n.kind != Kind::Edit && fits(&normalize(&n.name)));
+    let title = |text: &str| nodes.iter().any(|n| n.kind == Kind::Text && normalize(&n.name) == text);
+    let (identification, itp) = match screen {
+        Screen::Login | Screen::Menu => (false, false),
+        Screen::Search => (title("identificare"), title("itp")),
+        Screen::Timer { .. } | Screen::ItpSaved => (false, true),
+        Screen::IdentificationSaved => (true, false),
+        Screen::Unknown => (
+            has(&|n| n.contains("incepe identificarea") || n.contains("salveaza rezultat identificare")),
+            has(&|n| n.contains("salveaza rezultat itp")),
+        ),
+    };
+    match (identification, itp) {
+        (true, false) => Some(Process::Identification),
+        (false, true) => Some(Process::Itp),
+        _ => None,
+    }
 }
 
 /// "Timp rămas: 09:53", either in one text or with the time in one of the next few.
@@ -231,7 +271,10 @@ pub mod tests {
     #[test]
     fn saved_screens() {
         assert_eq!(recognize(&texts(&["ITP salvat", "Cod tranzacție"])), Screen::ItpSaved);
-        assert_eq!(recognize(&texts(&["Tipărește raport ITP"])), Screen::IdentificationSaved);
+        assert_eq!(recognize(&texts(&["Identificare salvată", "Tipărește raport ITP"])), Screen::IdentificationSaved);
+        // The card after an ITP, if its title is not readable: never an Identificare.
+        assert_eq!(recognize(&texts(&["Cod tranzacție", "Tipărește raport ITP"])), Screen::ItpSaved);
+        assert_eq!(recognize(&texts(&["Tipărește raport ITP"])), Screen::Unknown);
         // The save buttons must not look like a finished save.
         assert_eq!(
             recognize(&texts(&["Salvează rezultat ITP", "Salvează rezultat identificare"])),
@@ -245,6 +288,21 @@ pub mod tests {
         assert_eq!(chassis_number(&named).unwrap(), "WVWZZZ1JZ3W000001");
         let labelled = [node(Kind::Text, "Număr identificare", ""), node(Kind::Edit, "", "UU1 00012")];
         assert_eq!(chassis_number(&labelled).unwrap(), "UU100012");
+    }
+
+    #[test]
+    fn menu_and_the_operation_of_a_page() {
+        let button = |name: &str| Node { control_type: 50000, ..node(Kind::Other, name, "") };
+        let menu = [texts(&["Operațiuni SITP"]), vec![button("Identificare"), button("ITP")]].concat();
+        assert_eq!(recognize(&menu), Screen::Menu);
+        // The login is drawn over the menu.
+        assert_eq!(recognize(&[menu.clone(), texts(&["Autentificare inspector"])].concat()), Screen::Login);
+        let search = |title: &str| texts(&[title, "Serie CIV", "Număr identificare", "Caută"]);
+        assert_eq!(recognize(&search("ITP")), Screen::Search);
+        assert_eq!(process(&Screen::Search, &search("ITP")), Some(Process::Itp));
+        assert_eq!(process(&Screen::Search, &search("Identificare")), Some(Process::Identification));
+        assert_eq!(process(&Screen::Search, &search("x")), None);
+        assert_eq!(process(&Screen::Menu, &menu), None);
     }
 
     #[test]

@@ -93,6 +93,7 @@ fn control_type(id: i32) -> String {
         50010 => "MenuBar",
         50012 => "ProgressBar",
         50013 => "RadioButton",
+        50016 => "Spinner",
         50020 => "Text",
         50025 => "Custom",
         50026 => "Group",

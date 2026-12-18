@@ -14,8 +14,11 @@ Tauri 2 + Rust + React, like the other two apps in the suite. Interface in Roman
 - **Works in the background.** Closing the window leaves it in the tray (**Ieșire** there
   quits). It comes back by itself, without taking the focus, when a car is available.
 - **Finds and reads the SIRAR window** once a second, also behind other windows, through
-  Windows UI Automation. It adds a car when an Identificare is saved, corrects the countdown from
-  SIRAR's own "Timp rămas" dialog, and marks the car when the ITP is saved.
+  Windows UI Automation. Only a saved Identificare adds a car; SIRAR's own "Timp rămas" dialog
+  corrects its countdown, and a saved ITP marks it done.
+- **Follows every SIRAR window** and shows what it recognized in each: operation, car, odometer
+  and photo folder (or why there is none). An operation starts over at the login, in the menu
+  (also after "Renunță") and at a new search.
 - **Diagnostic:** saves the structure of SIRAR's screens with the data masked (below).
 
 - **Helps on each ITP screen** (`docs/workflow-map/flows/F02-assisted-flow.md`), in the active

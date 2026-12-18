@@ -105,7 +105,7 @@ mod platform {
         IsWindowVisible, MB_ICONEXCLAMATION, PostMessageW, SMTO_ABORTIFHUNG, SW_HIDE, SW_RESTORE, SW_SHOW,
         SW_SHOWNOACTIVATE, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_GETTEXT, WM_SETTEXT,
     };
-    use windows::core::{BOOL, BSTR, Interface, PWSTR};
+    use windows::core::{BOOL, BSTR, HSTRING, Interface, PWSTR};
 
     use super::{Page, WindowId, pressable};
     use crate::screen::normalize;
@@ -183,10 +183,18 @@ mod platform {
 
         /// Puts text in a box of the page, replacing what was there.
         pub fn write(&self, page: &Page, index: usize, text: &str) -> Result<(), String> {
+            let element = &page.elements[index];
             unsafe {
-                page.elements[index]
+                element
                     .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                     .and_then(|box_| box_.SetValue(&BSTR::from(text)))
+                    .or_else(|_| {
+                        element
+                            .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
+                                UIA_LegacyIAccessiblePatternId,
+                            )?
+                            .SetValue(&HSTRING::from(text))
+                    })
                     .map_err(|_| "SIRAR nu permite completarea câmpurilor.".to_string())
             }
         }
@@ -475,7 +483,8 @@ mod platform {
         unsafe {
             let control_type = element.CachedControlType().map(|t| t.0).unwrap_or_default();
             let kind = match UIA_CONTROLTYPE_ID(control_type) {
-                t if t == UIA_EditControlTypeId => Kind::Edit,
+                // Boxes that take only numbers are "spinners".
+                t if t == UIA_EditControlTypeId || t == UIA_SpinnerControlTypeId => Kind::Edit,
                 t if t == UIA_TextControlTypeId => Kind::Text,
                 _ => Kind::Other,
             };
@@ -505,8 +514,16 @@ mod platform {
 
     fn value(element: &IUIAutomationElement) -> Option<String> {
         unsafe {
-            let pattern: IUIAutomationValuePattern = element.GetCurrentPatternAs(UIA_ValuePatternId).ok()?;
-            pattern.CurrentValue().ok().map(|s| s.to_string())
+            element
+                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                .and_then(|pattern| pattern.CurrentValue())
+                .or_else(|_| {
+                    element
+                        .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)?
+                        .CurrentValue()
+                })
+                .ok()
+                .map(|s| s.to_string())
         }
     }
 

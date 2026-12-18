@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::assist::Operation;
-use crate::screen::{self, Node, Screen};
+use crate::screen::{self, Node, Process, Screen};
 
 /// SIRAR opens the ITP 20 minutes after the Identificare save (Q-026).
 pub const WAIT_MS: i64 = 20 * 60 * 1000;
@@ -39,16 +39,27 @@ pub struct Board {
 
 impl Board {
     /// Takes in what one SIRAR window shows. Returns true if the cars changed.
-    /// `op` is that window's operation; it starts over at each login, which SIRAR asks
-    /// for before every operation.
+    /// `op` is that window's operation. It starts over at each login, in the menu (also
+    /// after "Renunță"), and at a search for another car.
     pub fn observe(&mut self, op: &mut Operation, screen: &Screen, nodes: &[Node], front: bool, now: i64) -> bool {
-        if *screen == Screen::Login {
+        if matches!(screen, Screen::Login | Screen::Menu) {
             *op = Operation::default();
             return false;
         }
+        let process = screen::process(screen, nodes);
+        if *screen == Screen::Search {
+            let other = process.is_some() && op.process.is_some() && process != op.process;
+            if op.past_search || other {
+                *op = Operation::default();
+            }
+        } else if !matches!(screen, Screen::Timer { .. }) {
+            op.past_search = true;
+        }
+        // Only a search may change it: an ITP never turns into an Identificare.
+        op.process = op.process.or(process);
         note_car(op, screen, nodes);
         match screen {
-            Screen::IdentificationSaved if !op.identification_saved => {
+            Screen::IdentificationSaved if !op.identification_saved && op.process != Some(Process::Itp) => {
                 op.identification_saved = true;
                 self.start(op, now + WAIT_MS);
                 true
@@ -103,12 +114,8 @@ impl Board {
                 car.alerted = ready_at <= now;
                 true
             }
-            // At 00:00 there is nothing left to wait for, so no new car.
-            None if ready_at <= now => false,
-            None => {
-                self.start(op, ready_at);
-                true
-            }
+            // Only a saved Identificare adds a car.
+            None => false,
         }
     }
 
@@ -269,15 +276,52 @@ mod tests {
         assert_eq!(board.cars.len(), 2);
     }
 
+    fn page(title: &str, vin: &str) -> Vec<Node> {
+        [vec![node(Kind::Text, title, "")], search("K-123456", vin)].concat()
+    }
+
     #[test]
-    fn timer_adds_an_unknown_car_once() {
+    fn only_an_identification_starts_a_timer() {
         let (mut board, mut op) = (Board::default(), Operation::default());
-        assert!(see(&mut board, &mut op, timer(5, 0), 0));
-        assert!(!see(&mut board, &mut op, timer(4, 59), 1000));
+        assert!(!see(&mut board, &mut op, timer(5, 0), 0));
+        // The whole ITP of a car identified earlier, with any card SIRAR may show at the end.
+        identify(&mut board, A, 0);
+        board.observe(&mut op, &Screen::Search, &page("ITP", A), true, 21 * MIN);
+        assert_eq!((op.process, op.vin.as_deref()), (Some(Process::Itp), Some(A)));
+        see(&mut board, &mut op, Screen::Unknown, 22 * MIN);
+        assert!(see(&mut board, &mut op, Screen::ItpSaved, 30 * MIN));
+        assert!(!see(&mut board, &mut op, Screen::IdentificationSaved, 30 * MIN));
+        assert!(!see(&mut board, &mut op, timer(5, 0), 30 * MIN));
         assert_eq!(board.cars.len(), 1);
-        let mut empty = Board::default();
-        assert!(!see(&mut empty, &mut op, timer(0, 0), 0));
-        assert!(empty.cars.is_empty());
+        assert!(board.cars[0].done_at.is_some());
+    }
+
+    #[test]
+    fn giving_up_starts_over() {
+        let mut board = Board::default();
+        let mut op = Operation::default();
+        let begin = |board: &mut Board, op: &mut Operation| {
+            board.observe(op, &Screen::Search, &page("ITP", A), true, 0);
+            see(board, op, Screen::Unknown, 0);
+            op.once("x");
+            op.km = Some(1);
+        };
+        // Back to the menu, or straight to a search, without a login in between.
+        begin(&mut board, &mut op);
+        see(&mut board, &mut op, Screen::Menu, 0);
+        assert_eq!((op.km, op.vin.is_none(), op.once("x")), (None, true, true));
+        begin(&mut board, &mut op);
+        board.observe(&mut op, &Screen::Search, &page("Identificare", B), true, 0);
+        assert_eq!((op.km, op.process), (None, Some(Process::Identification)));
+        assert_eq!(op.vin.as_deref(), Some(B));
+        assert!(see(&mut board, &mut op, Screen::IdentificationSaved, 0));
+        // The time-left dialog goes back to the same search.
+        let mut op = Operation::default();
+        board.observe(&mut op, &Screen::Search, &page("ITP", B), true, 0);
+        op.once("x");
+        see(&mut board, &mut op, timer(5, 0), 0);
+        board.observe(&mut op, &Screen::Search, &page("ITP", B), true, 0);
+        assert!(!op.once("x"));
     }
 
     #[test]

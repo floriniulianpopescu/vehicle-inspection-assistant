@@ -22,6 +22,8 @@ export type Profile = {
 
 export type View = {
   cars: Car[];
+  /** Every open SIRAR window and what was recognized in it. */
+  windows: { id: number; text: string; active: boolean }[];
   profiles: Profile[];
   note: { running: boolean; failed: boolean; text: string } | null;
   checks: { text: string; verdict: "good" | "unsure" | "bad" }[];

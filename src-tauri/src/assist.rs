@@ -12,7 +12,7 @@ use crate::folders::{self, CarFolder, Slot};
 use crate::limits::{self, Check, Facts, Verdict};
 use crate::login::only_button;
 use crate::reports::{Kind, Report};
-use crate::screen::{Node, civ_text, clean, labelled_boxes, normalize};
+use crate::screen::{Node, Process, Screen, civ_text, clean, labelled_boxes, normalize, recognize};
 
 const BUTTON: i32 = 50000;
 const COMBO_BOX: i32 = 50003;
@@ -47,6 +47,9 @@ pub enum Then {
 /// One SIRAR window between two logins.
 #[derive(Debug, Default)]
 pub struct Operation {
+    pub process: Option<Process>,
+    /// Beyond the search, so a search seen again is for another car.
+    pub past_search: bool,
     pub civ: Option<String>,
     pub vin: Option<String>,
     /// A short (pre-1981) chassis number seen once; it may still be half typed.
@@ -55,6 +58,8 @@ pub struct Operation {
     pub itp_saved: bool,
     pub km: Option<u32>,
     pub folder: Option<CarFolder>,
+    /// Why there is no folder, once it was looked for.
+    pub no_folder: Option<String>,
     pub facts: Facts,
     /// How many times the answer was on the page before its list was opened.
     conform_seen: usize,
@@ -80,6 +85,39 @@ impl Operation {
     fn did(&self, what: &str) -> bool {
         self.tried.contains(what)
     }
+
+    /// What the assistant knows about this window, for the inspector.
+    pub fn describe(&self) -> String {
+        let mut parts = vec![match self.process {
+            Some(Process::Identification) => "Identificare".to_string(),
+            Some(Process::Itp) => "ITP".to_string(),
+            None => "Nicio operațiune".to_string(),
+        }];
+        if let Some(vin) = &self.vin {
+            parts.push(format!("serie …{}", &vin[vin.len().saturating_sub(6)..]));
+        }
+        if let Some(km) = self.km {
+            parts.push(format!("{km} km"));
+            parts.push(match (&self.folder, &self.no_folder) {
+                (Some(folder), _) => {
+                    format!("dosar {}", folder.path.file_name().unwrap_or_default().to_string_lossy())
+                }
+                (None, Some(reason)) => reason.clone(),
+                (None, None) => "caut dosarul…".into(),
+            });
+        }
+        parts.join(" · ")
+    }
+
+    /// Says once why values or photos cannot be filled in.
+    fn tell_no_folder(&mut self) -> Option<Action> {
+        let reason = match (self.km, &self.no_folder) {
+            (None, _) => "Nu am citit kilometrajul, deci nu știu dosarul mașinii.".to_string(),
+            (Some(_), Some(reason)) => reason.clone(),
+            (Some(_), None) => return None,
+        };
+        self.once(&reason).then(|| Action::Tell(format!("{reason} Completați dvs.")))
+    }
 }
 
 pub fn next(nodes: &[Node], selected: Option<&str>, op: &mut Operation, cars: &[Car]) -> Option<Action> {
@@ -89,7 +127,7 @@ pub fn next(nodes: &[Node], selected: Option<&str>, op: &mut Operation, cars: &[
 
     search(nodes, &boxes, op, cars)
         .or_else(|| printing(nodes, &names, op))
-        .or_else(|| after_itp(&names, selected, op))
+        .or_else(|| after_itp(nodes, &names, selected, op))
         .or_else(|| odometer(nodes, &boxes, op))
         .or_else(|| measurements(nodes, &names, &boxes, op))
         .or_else(|| uploads(nodes, &names, op))
@@ -187,8 +225,8 @@ fn print_button(nodes: &[Node], names: &[String]) -> Option<usize> {
     }
 }
 
-fn after_itp(names: &[String], selected: Option<&str>, op: &mut Operation) -> Option<Action> {
-    if !names.iter().any(|n| n.contains("itp salvat")) {
+fn after_itp(nodes: &[Node], names: &[String], selected: Option<&str>, op: &mut Operation) -> Option<Action> {
+    if op.process == Some(Process::Identification) || recognize(nodes) != Screen::ItpSaved {
         return None;
     }
     let code = transaction_code(names)?;
@@ -219,18 +257,23 @@ fn transaction_code(names: &[String]) -> Option<String> {
 }
 
 fn odometer(nodes: &[Node], boxes: &[(usize, String)], op: &mut Operation) -> Option<Action> {
-    let first = boxes.iter().find(|(_, l)| l.starts_with("indicatie odometru"))?.0;
-    let second = boxes.iter().find(|(_, l)| l.starts_with("confirmare indicatie odometru"))?.0;
+    let confirms = |label: &str| label.contains("confirm");
+    let find = |second: bool| {
+        boxes.iter().find(|(_, l)| l.contains("odometru") && confirms(l) == second).map(|b| b.0)
+    };
+    let first = find(false)?;
     let typed = nodes[first].value.trim();
     // Still in the box: the inspector is not done typing.
     if nodes[first].focused || typed.is_empty() {
         return None;
     }
-    let km: u32 = typed.replace(['.', ' '], "").parse().ok()?;
+    let km: u32 = typed.replace(|c: char| c.is_whitespace() || matches!(c, '.' | ','), "").parse().ok()?;
     if op.km != Some(km) {
         op.km = Some(km);
         op.folder = None;
+        op.no_folder = None;
     }
+    let second = find(true)?;
     let confirmation = nodes[second].value.trim();
     let ours = confirmation.is_empty() || op.copied_km.as_deref() == Some(confirmation);
     if ours && confirmation != typed && op.copied_km.as_deref() != Some(typed) {
@@ -249,9 +292,7 @@ fn brake_boxes(boxes: &[(usize, String)]) -> Option<(usize, usize)> {
 fn measurements(nodes: &[Node], names: &[String], boxes: &[(usize, String)], op: &mut Operation) -> Option<Action> {
     brake_boxes(boxes)?;
     let Some(folder) = op.folder.clone() else {
-        return (op.km.is_some() && op.once("no reports")).then(|| {
-            Action::Tell("Nu am găsit (încă) un singur dosar cu acest kilometraj. Verificați dosarul de poze.".into())
-        });
+        return op.tell_no_folder();
     };
     for (index, label) in boxes {
         if let Some(text) = value_for(label, boxes, &folder)
@@ -534,8 +575,11 @@ fn speed(label: &str, boxes: &[(usize, String)]) -> Option<Speed> {
 }
 
 fn uploads(nodes: &[Node], names: &[String], op: &mut Operation) -> Option<Action> {
-    let folder = op.folder.clone()?;
-    let buttons: Vec<usize> = (0..nodes.len()).filter(|i| nodes[*i].control_type == 50000 && names[*i] == UPLOAD).collect();
+    let buttons: Vec<usize> = (0..nodes.len()).filter(|i| nodes[*i].control_type == BUTTON && names[*i] == UPLOAD).collect();
+    if buttons.is_empty() {
+        return None;
+    }
+    let Some(folder) = op.folder.clone() else { return op.tell_no_folder() };
     let mut from = 0;
     for button in buttons {
         // The title of a slot is among the last few texts before its button.
@@ -697,6 +741,25 @@ mod tests {
         // Corrected afterwards; but something typed by the inspector stays.
         assert_eq!(next(&page("56105", "56104", false), None, &mut op, &[]), write(1, "56105"));
         assert_eq!(next(&page("56106", "77", false), None, &mut op, &[]), None);
+        // Other ways to write it, and a page where the second box cannot be read.
+        let mut op = Operation::default();
+        next(&[edit("Indicație odometru (km) *", "156.104")], None, &mut op, &[]);
+        assert_eq!(op.km, Some(156_104));
+    }
+
+    #[test]
+    fn says_once_why_there_is_no_folder() {
+        let page = step2([""; 6], "", "");
+        let mut op = Operation::default();
+        assert!(matches!(next(&page, None, &mut op, &[]), Some(Action::Tell(t)) if t.contains("kilometrajul")));
+        assert_eq!(next(&page, None, &mut op, &[]), None);
+        op.km = Some(5);
+        // Still looking.
+        assert_eq!(next(&page, None, &mut op, &[]), None);
+        op.no_folder = Some("Niciun dosar.".into());
+        assert!(matches!(next(&page, None, &mut op, &[]), Some(Action::Tell(t)) if t.starts_with("Niciun dosar.")));
+        assert_eq!(next(&page, None, &mut op, &[]), None);
+        assert!(op.describe().ends_with("5 km · Niciun dosar."));
     }
 
     fn step2(values: [&str; 6], brakes: &str, emissions: &str) -> Vec<Node> {
