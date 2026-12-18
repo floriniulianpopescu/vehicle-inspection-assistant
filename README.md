@@ -53,6 +53,12 @@ unclear it leaves it to the inspector and says so. It sends nothing over the net
 through UI Automation (Q-022), and the code follows the structure reports from that day. Filling in
 the ITP steps has not been confirmed on the station yet.
 
+## Opening it on the station PC
+
+Double-click **`Asistent ITP.bat`** in the project folder. The first time, and after a `git pull`, it
+builds the app first; otherwise it opens at once, with no console window. For an icon on the desktop:
+right-click the file, Send to, Desktop (create shortcut).
+
 ## First test on the station PC
 
 1. Copy `vehicle-inspection-assistant.exe` to the PC and start it. It is not signed, so
