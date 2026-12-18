@@ -80,8 +80,9 @@ cars after 30 days. Text boxes are never read on
 a login screen, except to check the user and station code the assistant has just filled in.
 Password boxes are never read at all.
 
-The same file holds the **history** (tab **Istoric**): CIV, VIN, when the Identificare and the ITP
-were saved, and the transaction code of every car. Also encrypted; kept until deleted there.
+The same file holds the **history**, in the table `history`: CIV, VIN, when the Identificare and the
+ITP were saved, and the transaction code of every car. Also encrypted, kept for good, and not shown in
+the window.
 
 `settings.json`, in the same folder: the login buttons, without passwords. Passwords are in
 Windows Credential Manager under `VehicleInspectionAssistant`. As with the old scripts,

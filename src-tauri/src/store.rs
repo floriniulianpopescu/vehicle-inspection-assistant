@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::board::Car;
 
-/// One Identificare and its ITP. Kept until the inspector deletes it.
+/// One Identificare and its ITP. Kept for good.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PastCar {
@@ -97,10 +97,6 @@ impl Store {
         car.itp_at = Some(at);
         car.code = Some(code.to_string());
         self.keep(&car)
-    }
-
-    pub fn forget(&mut self, id: i64) -> Result<(), String> {
-        self.db.execute("DELETE FROM history WHERE id = ?1", [id]).map(|_| ()).map_err(|e| e.to_string())
     }
 
     /// The car's entry that has no ITP yet, or a new one (id 0).
@@ -205,8 +201,7 @@ mod tests {
         assert_eq!((all.len(), all[0].vin.as_str(), all[0].itp_at, &all[2]), (3, A, None, &first));
         // An ITP whose Identificare was not seen.
         store.itp_saved(Some("M111111"), "WVWZZZ1JZ3W000003", 95, "AB12CD34EG").unwrap();
-        store.forget(1).unwrap();
-        assert_eq!(store.history().unwrap().iter().map(|c| c.id).collect::<Vec<_>>(), [4, 3, 2]);
+        assert_eq!(store.history().unwrap().iter().map(|c| c.id).collect::<Vec<_>>(), [4, 3, 2, 1]);
     }
 
     #[test]

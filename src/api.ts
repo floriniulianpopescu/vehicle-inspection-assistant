@@ -10,16 +10,6 @@ export type Car = {
   doneAt: number | null;
 };
 
-/** One Identificare and its ITP, from the history. */
-export type PastCar = {
-  id: number;
-  civ: string | null;
-  vin: string;
-  identifiedAt: number | null;
-  itpAt: number | null;
-  code: string | null;
-};
-
 export type Profile = {
   /** 0 until saved. */
   id: number;
@@ -49,8 +39,6 @@ export type View = {
   reports: number;
   reportsDir: string;
   saveError: string | null;
-  /** Goes up when the history has changed. */
-  historyChanges: number;
 };
 
 export const api = {
@@ -58,9 +46,6 @@ export const api = {
   /** The small window, this high, or with null the full one. */
   resize: (height: number | null) => invoke<void>("resize", { height }),
   remove: (id: number) => invoke<View>("remove_car", { id }),
-  /** Newest first. */
-  history: () => invoke<PastCar[]>("get_history"),
-  deleteHistory: (id: number) => invoke<PastCar[]>("delete_history", { id }),
   watch: (enabled: boolean) => invoke<View>("set_watching", { enabled }),
   report: (enabled: boolean) => invoke<View>("set_reporting", { enabled }),
   /** An empty password keeps the one already saved. */
