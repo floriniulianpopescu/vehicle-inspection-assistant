@@ -10,7 +10,7 @@ function Code({ rows }: { rows: string[] }) {
     .flatMap((row, y) => [...row].map((c, x) => (c === "#" ? `M${x + QUIET} ${y + QUIET}h1v1h-1z` : "")))
     .join("");
   return (
-    <svg viewBox={`0 0 ${size} ${size}`} role="img" aria-label="Cod QR pentru conectare" className="w-full max-w-64 self-center">
+    <svg viewBox={`0 0 ${size} ${size}`} role="img" aria-label="Cod QR pentru conectare" className="w-full max-w-64 shrink-0 self-center">
       <rect width={size} height={size} fill="#fff" />
       <path d={path} fill="#000" shapeRendering="crispEdges" />
     </svg>
@@ -51,8 +51,8 @@ export function Link({ view, onChange }: { view: View; onChange: (view: View) =>
         <>
           <Code rows={rows} />
           <p className="text-xs text-slate-600">
-            Același cod pentru ambele. Nu îl fotografiați și nu îl trimiteți: cine îl are poate trimite date
-            asistentului. Dacă Windows întreabă, permiteți accesul în rețele private.
+            Scanați-l din aplicația de pe telefon și de pe tabletă. Nu îl trimiteți altcuiva: cine îl are poate
+            trimite date asistentului. Dacă Windows întreabă, permiteți accesul în rețele private.
           </p>
           <button className={button} onClick={() => setRows(null)}>
             Ascunde codul
