@@ -270,6 +270,12 @@ fn after_itp(nodes: &[Node], names: &[String], selected: Option<&str>, op: &mut 
         .then(|| Action::Rename { folder, code: code.to_uppercase(), screenshot: false })
 }
 
+/// The code of the ITP just saved, in capitals.
+pub fn saved_code(nodes: &[Node]) -> Option<String> {
+    let names: Vec<String> = nodes.iter().map(|n| normalize(&n.name)).collect();
+    transaction_code(&names).map(|code| code.to_uppercase())
+}
+
 /// The code shown after "Cod tranzacție", in the same text or one of the next two.
 fn transaction_code(names: &[String]) -> Option<String> {
     const LABEL: &str = "cod tranzactie";

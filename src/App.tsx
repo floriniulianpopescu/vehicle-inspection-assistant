@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, type Car, type View } from "./api";
 import { Configure, keyLabel } from "./Configure";
+import { History } from "./History";
 
 const STATUS: Record<View["status"], { text: string; dot: string }> = {
   paused: { text: "Urmărirea SIRAR este oprită", dot: "bg-slate-400" },
@@ -149,7 +150,7 @@ function Compact({
 export default function App() {
   const [view, setView] = useState<View | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"cars" | "configure">("cars");
+  const [tab, setTab] = useState<"cars" | "history" | "configure">("cars");
   const [now, setNow] = useState(Date.now);
   // Every start is with the full window.
   const [compact, setCompact] = useState(false);
@@ -214,6 +215,7 @@ export default function App() {
         {(
           [
             ["cars", "Mașini"],
+            ["history", "Istoric"],
             ["configure", "Configurare"],
           ] as const
         ).map(([id, text]) => (
@@ -239,6 +241,8 @@ export default function App() {
 
       {tab === "configure" ? (
         <Configure view={view} onChange={setView} />
+      ) : tab === "history" ? (
+        <History view={view} />
       ) : (
         <>
           {view.profiles.length > 0 && (

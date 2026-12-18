@@ -30,7 +30,7 @@ use serde::de::DeserializeOwned;
 use settings::{Profile, Secrets, Settings};
 use sirar::{Page, Reader, WindowId};
 use stamp::Stamper;
-use store::Store;
+use store::{PastCar, Store};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{LogicalSize, PhysicalPosition, PhysicalSize, WebviewWindow, AppHandle, Emitter, Manager, State, UserAttentionType, WindowEvent};
@@ -81,6 +81,8 @@ struct Inner {
     board: Board,
     /// None if the database could not be opened.
     store: Option<Store>,
+    /// Goes up with every change of the history, so the window reads it again.
+    history_changes: u32,
     /// What each SIRAR window is doing.
     operations: HashMap<WindowId, Operation>,
     /// The button used for the last login in each window, and when. The reports get the
@@ -159,6 +161,7 @@ struct View {
     reports: usize,
     reports_dir: String,
     save_error: Option<String>,
+    history_changes: u32,
 }
 
 impl Inner {
@@ -191,6 +194,7 @@ impl Inner {
             reports: self.reports,
             reports_dir: self.dir.join("probe").to_string_lossy().into_owned(),
             save_error: self.save_error.clone(),
+            history_changes: self.history_changes,
         }
     }
 
@@ -307,6 +311,16 @@ fn watch(app: AppHandle, shared: Shared) {
                     inner.save();
                     let _ = app.emit("state", inner.view());
                 }
+                if let Some(operation) = inner.operations.get_mut(&window)
+                    && let Some(store) = &mut inner.store
+                    && let Some(kept) = keep_in_history(store, operation, &screen, &page.nodes)
+                {
+                    match kept {
+                        Ok(()) => inner.history_changes += 1,
+                        Err(e) => inner.save_error = Some(e),
+                    }
+                    let _ = app.emit("state", inner.view());
+                }
                 if reporting
                     && inner.reporting
                     && inner.reports < MAX_REPORTS
@@ -409,6 +423,27 @@ fn watch(app: AppHandle, shared: Shared) {
             }
         }
         thread::sleep(rest(reading_time, uploading));
+    }
+}
+
+/// Writes down a saved Identificare or ITP, once. None if there is nothing to write.
+fn keep_in_history(
+    store: &mut Store,
+    op: &mut Operation,
+    screen: &screen::Screen,
+    nodes: &[screen::Node],
+) -> Option<Result<(), String>> {
+    let vin = op.vin.clone()?;
+    let civ = op.civ.clone();
+    match screen {
+        screen::Screen::IdentificationSaved if op.identification_saved && op.once("identification in history") => {
+            Some(store.identified(civ.as_deref(), &vin, now_ms()))
+        }
+        screen::Screen::ItpSaved if op.process != Some(screen::Process::Identification) => {
+            let code = assist::saved_code(nodes)?;
+            op.once("itp in history").then(|| store.itp_saved(civ.as_deref(), &vin, now_ms(), &code))
+        }
+        _ => None,
     }
 }
 
@@ -812,6 +847,29 @@ fn remove_car(shared: State<Shared>, id: u64) -> View {
     change(&shared, |board| board.remove(id))
 }
 
+fn history(inner: &Inner) -> Result<Vec<PastCar>, String> {
+    let store = inner.store.as_ref().ok_or("Baza de date nu se deschide.")?;
+    let mut cars = store.history()?;
+    for car in &mut cars {
+        car.civ = car.civ.as_deref().map(screen::civ_text);
+    }
+    Ok(cars)
+}
+
+#[tauri::command]
+fn get_history(shared: State<Shared>) -> Result<Vec<PastCar>, String> {
+    history(&lock(&shared))
+}
+
+#[tauri::command]
+fn delete_history(shared: State<Shared>, id: i64) -> Result<Vec<PastCar>, String> {
+    let mut inner = lock(&shared);
+    if let Some(store) = &mut inner.store {
+        store.forget(id)?;
+    }
+    history(&inner)
+}
+
 #[tauri::command]
 fn set_watching(shared: State<Shared>, enabled: bool) -> View {
     let mut inner = lock(&shared);
@@ -876,7 +934,18 @@ fn run_login(app: AppHandle, shared: State<Shared>, id: u64) -> View {
 
 pub fn run() {
     let dir = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("VehicleInspectionAssistant");
-    let opened = Store::open(&dir).and_then(|store| Ok((store.load()?, store)));
+    let opened = Store::open(&dir).and_then(|mut store| {
+        let cars = store.load()?;
+        // The cars from before there was a history.
+        if store.history()?.is_empty() {
+            for car in cars.iter().filter(|c| c.done_at.is_none()) {
+                if let Some(vin) = &car.vin {
+                    store.identified(car.civ.as_deref(), vin, car.ready_at - WAIT_MS)?;
+                }
+            }
+        }
+        Ok((cars, store))
+    });
     let (cars, store, save_error) = match opened {
         Ok((cars, store)) => (cars, Some(store), None),
         Err(e) => (Vec::new(), None, Some(format!("baza de date nu se deschide: {e}"))),
@@ -884,6 +953,7 @@ pub fn run() {
     let shared: Shared = Arc::new(Mutex::new(Inner {
         board: Board { cars },
         store,
+        history_changes: 0,
         operations: HashMap::new(),
         logins: HashMap::new(),
         no_stamp: HashSet::new(),
@@ -964,6 +1034,8 @@ pub fn run() {
             get_state,
             resize,
             remove_car,
+            get_history,
+            delete_history,
             set_watching,
             set_reporting,
             save_profile,
