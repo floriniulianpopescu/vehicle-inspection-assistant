@@ -242,6 +242,8 @@ fn watch(app: AppHandle, shared: Shared) {
     let mut seen = HashSet::new();
     let mut read_at: HashMap<WindowId, Instant> = HashMap::new();
     let mut held_up: HashMap<WindowId, &str> = HashMap::new();
+    // The SIRAR window last worked in.
+    let mut last_front = None;
     loop {
         let (watching, reporting) = {
             let inner = lock(&shared);
@@ -253,11 +255,14 @@ fn watch(app: AppHandle, shared: Shared) {
         let mut reading_time = Duration::ZERO;
         let windows = if watching { sirar::windows() } else { Vec::new() };
         let front = sirar::front();
+        last_front = front.or(last_front);
+        // A click on the assistant does not mean the inspector left SIRAR.
+        let beside = |window: WindowId| last_front == Some(window) && sirar::assistant_in_front();
         read_at.retain(|w, _| windows.contains(w));
         let mut status = if watching { Status::NotRunning } else { Status::Paused };
         for &window in &windows {
             let in_front = front == Some(window);
-            if !in_front && read_at.get(&window).is_some_and(|t| t.elapsed() < BACKGROUND_POLL) {
+            if !in_front && !beside(window) && read_at.get(&window).is_some_and(|t| t.elapsed() < BACKGROUND_POLL) {
                 // Not read this time: keep what the status was.
                 if status == Status::NotRunning {
                     status = lock(&shared).status;
@@ -324,7 +329,8 @@ fn watch(app: AppHandle, shared: Shared) {
                 // Still the active window? Nothing is done in any other.
                 // An open Windows dialog belongs to the inspector.
                 let dialog = sirar::dialog(window).is_some();
-                let active = sirar::front() == Some(window);
+                let photos = assist::has_empty_slots(&page.nodes);
+                let active = sirar::front() == Some(window) || photos && beside(window);
                 let action = if screen == screen::Screen::Login || logging_in || !active || dialog {
                     None
                 } else {
@@ -333,7 +339,7 @@ fn watch(app: AppHandle, shared: Shared) {
                         .get_mut(&window)
                         .and_then(|op| assist::next(&page.nodes, selected.as_deref(), op, &inner.board.cars))
                 };
-                if assist::has_empty_slots(&page.nodes) {
+                if photos {
                     let reason = if dialog {
                         "a Windows dialog is open"
                     } else if !active {

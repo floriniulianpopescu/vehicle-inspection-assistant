@@ -62,6 +62,9 @@ mod platform {
     pub fn front() -> Option<WindowId> {
         None
     }
+    pub fn assistant_in_front() -> bool {
+        false
+    }
     pub fn dialog(_: WindowId) -> Option<WindowId> {
         None
     }
@@ -103,7 +106,7 @@ mod platform {
         BM_CLICK, EnumChildWindows, EnumWindows, GW_OWNER, GetClassNameW, GetDlgCtrlID, GetDlgItem,
         GetForegroundWindow, GetParent, GetWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
         IsWindowVisible, MB_ICONEXCLAMATION, PostMessageW, SMTO_ABORTIFHUNG, SW_HIDE, SW_RESTORE, SW_SHOW,
-        SW_SHOWNOACTIVATE, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_GETTEXT, WM_SETTEXT,
+        SW_SHOWNOACTIVATE, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_COMMAND, WM_GETTEXT, WM_SETTEXT,
     };
     use windows::core::{BOOL, BSTR, HSTRING, Interface, PWSTR};
 
@@ -117,10 +120,9 @@ mod platform {
     /// Windows' own dialogs: Print and Open.
     const DIALOG_CLASS: &str = "#32770";
     const DIALOG_OK: i32 = 1;
+    const DIALOG_CANCEL: i32 = 2;
     const DIALOG_FILE_NAME: i32 = 1148;
     const DIALOG_WAIT: Duration = Duration::from_secs(15);
-    /// Shorter, because the upload is tried again.
-    const FILE_DIALOG_WAIT: Duration = Duration::from_secs(8);
     /// Fewer elements than this is just the window frame, not a page.
     const MIN_NODES: usize = 8;
     const MAX_NODES: usize = 5000;
@@ -322,6 +324,15 @@ mod platform {
         (!window.is_invalid() && is_sirar(window, WINDOW_CLASS)).then_some(window.0 as WindowId)
     }
 
+    /// The inspector clicked on the assistant, or Windows is just changing windows: no other
+    /// program is being used.
+    pub fn assistant_in_front() -> bool {
+        let window = unsafe { GetForegroundWindow() };
+        let mut process = 0;
+        unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+        window.is_invalid() || process == std::process::id()
+    }
+
     /// A Windows dialog opened from this SIRAR window.
     pub fn dialog(window: WindowId) -> Option<WindowId> {
         top_windows()
@@ -374,9 +385,26 @@ mod platform {
         if accept(window, dialog) { Ok(()) } else { Err("Verificați imprimanta: fereastra de imprimare a rămas deschisă.".into()) }
     }
 
-    /// Types the path in the Open dialog and confirms it.
+    /// Types the path in the Open dialog and confirms it. The dialog must be the assistant's own:
+    /// if this fails, it is closed, so that the next try can open a new one.
     pub fn choose_file(window: WindowId, file: &Path) -> Result<(), String> {
-        let (dialog, name_box) = wait_up_to(FILE_DIALOG_WAIT, || {
+        let chosen = fill_dialog(window, file);
+        if chosen.is_err()
+            && let Some(dialog) = dialog(window)
+        {
+            press_in_dialog(handle(dialog), DIALOG_CANCEL);
+            wait_up_to(Duration::from_secs(2), || self::dialog(window).is_none().then_some(()));
+        }
+        chosen
+    }
+
+    fn press_in_dialog(dialog: HWND, button: i32) {
+        // Works also while the dialog is not active, unlike a click on the button.
+        let _ = unsafe { PostMessageW(Some(dialog), WM_COMMAND, WPARAM(button as usize), LPARAM(0)) };
+    }
+
+    fn fill_dialog(window: WindowId, file: &Path) -> Result<(), String> {
+        let (dialog, name_box) = wait_for(|| {
             let dialog = handle(dialog(window)?);
             let parts = collect(|add, list| {
                 let _ = unsafe { EnumChildWindows(Some(dialog), add, list) };
@@ -396,20 +424,42 @@ mod platform {
         const FAILED: &str = "Nu pot completa fișierul. Alegeți-l dvs.";
         let wanted = file.to_string_lossy().into_owned();
         let text: Vec<u16> = wanted.encode_utf16().chain([0]).collect();
-        let mut now = vec![0u16; text.len() + 8];
-        let length = unsafe {
-            let mut result = 0usize;
-            SendMessageTimeoutW(
-                name_box, WM_SETTEXT, WPARAM(0), LPARAM(text.as_ptr() as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut result),
-            );
-            SendMessageTimeoutW(
-                name_box, WM_GETTEXT, WPARAM(now.len()), LPARAM(now.as_mut_ptr() as isize), SMTO_ABORTIFHUNG, 3000,
-                Some(&mut result),
-            );
-            result.min(now.len())
+        let shown = || {
+            let mut now = vec![0u16; text.len() + 8];
+            let mut length = 0usize;
+            unsafe {
+                SendMessageTimeoutW(
+                    name_box, WM_GETTEXT, WPARAM(now.len()), LPARAM(now.as_mut_ptr() as isize), SMTO_ABORTIFHUNG, 3000,
+                    Some(&mut length),
+                );
+            }
+            String::from_utf16_lossy(&now[..length.min(now.len())])
         };
         let was_front = unsafe { GetForegroundWindow() } == dialog;
-        if String::from_utf16_lossy(&now[..length]) != wanted || !accept(window, dialog) {
+        let closed = || self::dialog(window).is_none().then_some(());
+        // A dialog that is still opening may drop the text or the press: both are tried again.
+        let done = (0..5).any(|time| {
+            if shown() != wanted {
+                let mut result = 0usize;
+                unsafe {
+                    SendMessageTimeoutW(
+                        name_box, WM_SETTEXT, WPARAM(0), LPARAM(text.as_ptr() as isize), SMTO_ABORTIFHUNG, 3000,
+                        Some(&mut result),
+                    );
+                }
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            if shown() == wanted {
+                match unsafe { GetDlgItem(Some(dialog), DIALOG_OK) } {
+                    Ok(button) if time % 2 == 0 => {
+                        let _ = unsafe { PostMessageW(Some(button), BM_CLICK, WPARAM(0), LPARAM(0)) };
+                    }
+                    _ => press_in_dialog(dialog, DIALOG_OK),
+                }
+            }
+            wait_up_to(Duration::from_secs(2), closed).is_some()
+        });
+        if !done {
             return Err(FAILED.into());
         }
         // Windows should go back to SIRAR by itself. If not, the next picture would wait until
@@ -585,5 +635,5 @@ mod platform {
 }
 
 pub use platform::{
-    Reader, beep, choose_file, confirm_print, dialog, front, hide, screenshot, show, windows,
+    Reader, assistant_in_front, beep, choose_file, confirm_print, dialog, front, hide, screenshot, show, windows,
 };
