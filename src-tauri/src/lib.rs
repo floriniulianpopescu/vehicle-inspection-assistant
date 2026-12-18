@@ -31,7 +31,7 @@ use sirar::{Page, Reader, WindowId};
 use store::Store;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType, WindowEvent};
+use tauri::{LogicalSize, PhysicalPosition, PhysicalSize, WebviewWindow, AppHandle, Emitter, Manager, State, UserAttentionType, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -44,6 +44,9 @@ const PHOTOS_POLL: Duration = Duration::from_secs(3);
 /// Older cars stay known for the search, but off the list.
 const LISTED_MS: i64 = 3 * 24 * 60 * 60 * 1000;
 const MAX_REPORTS: usize = 100;
+const COMPACT_WIDTH: f64 = 240.0;
+/// The same as in tauri.conf.json.
+const FULL_MIN: (f64, f64) = (280.0, 240.0);
 const LOGIN_POLL: Duration = Duration::from_millis(200);
 /// How long SIRAR may take to show a text that was written in a box.
 const LOGIN_KEPT: Duration = Duration::from_secs(3);
@@ -90,6 +93,8 @@ struct Inner {
     reporting: bool,
     reports: usize,
     save_error: Option<String>,
+    /// The size to go back to. Set only while the small window is used.
+    full_size: Option<PhysicalSize<u32>>,
     dir: PathBuf,
 }
 
@@ -644,6 +649,35 @@ fn get_state(shared: State<Shared>) -> View {
     lock(&shared).view()
 }
 
+/// Makes the window small, as high as its content, or with no height brings the full one back.
+#[tauri::command]
+fn resize(window: WebviewWindow, shared: State<Shared>, height: Option<f64>) -> tauri::Result<()> {
+    // The lock is never held while the window changes.
+    if let Some(height) = height {
+        let size = window.inner_size()?;
+        lock(&shared).full_size.get_or_insert(size);
+        window.set_min_size(None::<LogicalSize<f64>>)?;
+        window.set_resizable(false)?;
+        window.set_size(LogicalSize::new(COMPACT_WIDTH, height.clamp(30.0, 400.0)))?;
+    } else {
+        let Some(size) = lock(&shared).full_size.take() else { return Ok(()) };
+        window.set_resizable(true)?;
+        window.set_size(size)?;
+        window.set_min_size(Some(LogicalSize::new(FULL_MIN.0, FULL_MIN.1)))?;
+    }
+    // Grown over the edge of the screen: move it back in.
+    if let Some(monitor) = window.current_monitor()? {
+        let (area, size, at) = (monitor.work_area(), window.outer_size()?, window.outer_position()?);
+        let inside = |at: i32, size: u32, start: i32, length: u32| at.min(start + length as i32 - size as i32).max(start);
+        let x = inside(at.x, size.width, area.position.x, area.size.width);
+        let y = inside(at.y, size.height, area.position.y, area.size.height);
+        if (x, y) != (at.x, at.y) {
+            window.set_position(PhysicalPosition::new(x, y))?;
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn rename_car(shared: State<Shared>, id: u64, label: String) -> View {
     change(&shared, |board| board.rename(id, &label))
@@ -738,6 +772,7 @@ pub fn run() {
         reporting: false,
         reports: 0,
         save_error,
+        full_size: None,
         dir,
     }));
     tauri::Builder::default()
@@ -801,6 +836,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_state,
+            resize,
             rename_car,
             remove_car,
             set_watching,

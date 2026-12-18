@@ -7,6 +7,8 @@ Tauri 2 + Rust + React, like the other two apps in the suite. Interface in Roman
 
 - **Car board (A-08).** Shows each car waiting for its ITP with a 20-minute countdown.
   When a car becomes available it turns green, beeps and flashes the taskbar button.
+- **Two sizes.** It starts with the full window; **Restrânge** switches to a small one with only
+  the timers, as high as the cars waiting (up to three, the rest scroll), and **Extinde** back.
 - **One-key login (A-10).** In **Configurare**, add a button per inspector: key, user,
   password, station code, station password, and the names of the two certificates. With
   SIRAR's login open, the key (or the button in the window) fills in the 4 fields, presses

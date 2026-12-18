@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, type Car, type View } from "./api";
 import { Configure, keyLabel } from "./Configure";
 
@@ -81,11 +81,94 @@ function CarRow({ car, now, run }: { car: Car; now: number; run: (call: Promise<
   );
 }
 
+/** Only the timers: as high as the cars waiting, up to three. The rest scroll. */
+function Compact({
+  view,
+  problem,
+  now,
+  onExpand,
+}: {
+  view: View;
+  problem: string | null;
+  now: number;
+  onExpand: () => void;
+}) {
+  const box = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (!element) return;
+    const fit = () => void api.resize(Math.ceil(element.getBoundingClientRect().height)).catch(() => {});
+    const observer = new ResizeObserver(fit);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  const cars = view.cars.filter((car) => car.doneAt === null).sort((a, b) => a.readyAt - b.readyAt);
+  const { note, checks } = view;
+  const bad = checks.find((check) => check.verdict === "bad");
+  const unsure = checks.find((check) => check.verdict === "unsure");
+  // One line, so the most important thing wins.
+  const [text, color] = problem
+    ? [problem, "text-red-700"]
+    : bad
+      ? [`Respins: ${bad.text}`, "text-red-700"]
+      : note?.failed || note?.running
+        ? [note.text, note.failed ? "text-amber-800" : "text-slate-700"]
+        : unsure
+          ? [`Verificați: ${unsure.text}`, "text-amber-800"]
+          : [note?.text ?? STATUS[view.status].text, "text-slate-700"];
+
+  return (
+    <main ref={box} className="flex flex-col gap-1 bg-slate-50 p-1 text-sm text-slate-900">
+      <header className="flex h-6 items-center gap-1.5 pl-1">
+        <span
+          title={STATUS[view.status].text}
+          className={`size-2.5 shrink-0 rounded-full ${STATUS[view.status].dot}`}
+        />
+        <span title={text} className={`min-w-0 flex-1 truncate text-xs ${color}`}>
+          {text}
+        </span>
+        <button
+          className="h-6 rounded border border-slate-300 bg-white px-1.5 text-xs hover:bg-slate-100"
+          onClick={onExpand}
+        >
+          Extinde
+        </button>
+      </header>
+      <ul className="flex max-h-[7.25rem] flex-col gap-1 overflow-y-auto">
+        {cars.map((car) => {
+          const ready = car.readyAt <= now;
+          return (
+            <li
+              key={car.id}
+              className={`flex h-9 shrink-0 items-center gap-2 rounded-md border px-2 ${
+                ready ? "border-emerald-600 bg-emerald-50" : "border-slate-200 bg-white"
+              }`}
+            >
+              <span className="min-w-0 flex-1 truncate font-semibold">
+                {car.label || (car.chassisEnd ? `…${car.chassisEnd}` : "Mașină")}
+              </span>
+              <span className={`text-lg font-semibold tabular-nums ${ready ? "text-emerald-700" : "text-slate-800"}`}>
+                {ready ? "ITP" : countdown(car.readyAt - now)}
+              </span>
+            </li>
+          );
+        })}
+        {cars.length === 0 && (
+          <li className="flex h-9 shrink-0 items-center px-2 text-xs text-slate-600">Nicio mașină în așteptare</li>
+        )}
+      </ul>
+    </main>
+  );
+}
+
 export default function App() {
   const [view, setView] = useState<View | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<"cars" | "configure">("cars");
   const [now, setNow] = useState(Date.now);
+  // Every start is with the full window.
+  const [compact, setCompact] = useState(false);
 
   const run = (call: Promise<View>) =>
     void call.then(
@@ -110,12 +193,18 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!compact) void api.resize(null).catch(() => {});
+  }, [compact]);
+
   if (!view) return <p className="p-3 text-sm text-slate-600">{error ?? "Se încarcă…"}</p>;
 
   const cars = [...view.cars].sort(
     (a, b) => Number(a.doneAt !== null) - Number(b.doneAt !== null) || a.readyAt - b.readyAt,
   );
   const problem = error ?? view.saveError;
+
+  if (compact) return <Compact view={view} problem={problem} now={now} onExpand={() => setCompact(false)} />;
 
   return (
     <main className="flex h-screen flex-col gap-2 bg-slate-50 p-2 text-sm text-slate-900">
@@ -127,6 +216,13 @@ export default function App() {
           onClick={() => run(api.watch(!view.watching))}
         >
           {view.watching ? "Oprește" : "Pornește"}
+        </button>
+        <button
+          className="rounded border border-slate-300 bg-white px-2 py-1 text-xs hover:bg-slate-100"
+          title="Fereastră mică, doar cu cronometrele"
+          onClick={() => setCompact(true)}
+        >
+          Restrânge
         </button>
       </header>
 

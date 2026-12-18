@@ -40,6 +40,8 @@ export type View = {
 
 export const api = {
   state: () => invoke<View>("get_state"),
+  /** The small window, this high, or with null the full one. */
+  resize: (height: number | null) => invoke<void>("resize", { height }),
   rename: (id: number, label: string) => invoke<View>("rename_car", { id, label }),
   remove: (id: number) => invoke<View>("remove_car", { id }),
   watch: (enabled: boolean) => invoke<View>("set_watching", { enabled }),
