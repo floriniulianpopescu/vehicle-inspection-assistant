@@ -36,7 +36,8 @@ Tauri 2 + Rust + React, like the other two apps in the suite. Interface in Roman
   - fills in brake and emission values read from the reports; selects "Rezultatele sunt
     conforme" for each only if the report says "Admis" and the values meet the RNTR 1 limits
   - shows every filled-in value against its RNTR 1 limit, also when the inspector changes it
-  - uploads the photos and reports, except the diagnosis report
+  - uploads the photos and reports, except the diagnosis report: one at a time, up to 3 tries
+    each. `uploads.log`, next to `cars.db`, says how each went
   - fills in the plate, saves a screenshot of "ITP salvat", and renames the pictures to
     `CODE (1).jpg` after the inspector double-clicks the transaction code
 

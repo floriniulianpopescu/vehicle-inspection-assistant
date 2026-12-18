@@ -4,7 +4,7 @@
 //! It never goes to the next step and never saves. Everything is tried once per
 //! operation, and boxes the inspector has filled in are left alone.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::board::Car;
@@ -67,6 +67,11 @@ pub struct Operation {
     preview: Preview,
     /// The size of the page with "ITP salvat" at the last look, to tell when it is complete.
     saved_card: usize,
+    /// The picture being sent, and for how many looks at the page.
+    uploading: Option<(Slot, u32)>,
+    upload_tries: HashMap<Slot, u32>,
+    /// For how many looks in a row the photo page has shown a progress bar.
+    busy: u32,
     copied_km: Option<String>,
     last_vin_box: String,
     tried: HashSet<String>,
@@ -83,6 +88,13 @@ impl Operation {
     /// True the first time only.
     pub fn once(&mut self, what: &str) -> bool {
         self.tried.insert(what.to_string())
+    }
+    /// The picture could not be given to SIRAR: no need to wait for it. Returns its slot.
+    pub fn upload_failed(&mut self) -> Option<Slot> {
+        self.uploading.take().map(|(slot, _)| slot)
+    }
+    pub fn uploading(&self) -> Option<Slot> {
+        self.uploading.map(|(slot, _)| slot)
     }
     fn did(&self, what: &str) -> bool {
         self.tried.contains(what)
@@ -609,31 +621,76 @@ fn speed(label: &str, boxes: &[(usize, String)]) -> Option<Speed> {
     }
 }
 
+/// How long to wait for SIRAR to finish with a picture, in looks at least half a second apart.
+const UPLOAD_READS: u32 = 30;
+const UPLOAD_TRIES: u32 = 3;
+
+/// One picture at a time. SIRAR removes "Încarcă" from a slot once it has the picture.
 fn uploads(nodes: &[Node], names: &[String], op: &mut Operation) -> Option<Action> {
-    let buttons: Vec<usize> = (0..nodes.len()).filter(|i| nodes[*i].control_type == BUTTON && names[*i] == UPLOAD).collect();
-    // While a picture is being sent, the next one waits.
-    if buttons.is_empty() || nodes.iter().any(|n| n.control_type == PROGRESS_BAR) {
+    let empty = empty_slots(nodes, names);
+    if empty.is_empty() && !names.iter().any(|n| n.starts_with("capturi foto")) {
+        return None;
+    }
+    if let Some((slot, reads)) = op.uploading {
+        if !empty.iter().any(|(s, ..)| *s == slot) {
+            // Never again, so a picture the inspector deletes stays deleted.
+            op.once(&format!("uploaded {slot:?}"));
+            op.uploading = None;
+        } else if reads < UPLOAD_READS {
+            op.uploading = Some((slot, reads + 1));
+            return None;
+        } else {
+            op.uploading = None;
+        }
+    }
+    if empty.is_empty() {
+        return None;
+    }
+    op.busy = if nodes.iter().any(|n| n.control_type == PROGRESS_BAR) { op.busy + 1 } else { 0 };
+    if (1..UPLOAD_READS).contains(&op.busy) {
         return None;
     }
     let Some(folder) = op.folder.clone() else { return op.tell_no_folder() };
+    for (slot, button, title) in empty {
+        if slot == Slot::Diagnosis || !nodes[button].enabled || op.did(&format!("uploaded {slot:?}")) {
+            continue;
+        }
+        let Some(file) = folders::file_for(&folder, slot) else {
+            // Looked for again: the picture may still arrive.
+            if op.once(&format!("missing {slot:?}")) {
+                return Some(Action::Tell(format!("Nu găsesc în dosar poza pentru: {title}.")));
+            }
+            continue;
+        };
+        let tries = op.upload_tries.entry(slot).or_default();
+        *tries += 1;
+        if *tries <= UPLOAD_TRIES {
+            op.uploading = Some((slot, 0));
+            return Some(Action::Press { index: button, then: Then::Upload(file) });
+        }
+        if op.once(&format!("gave up {slot:?}")) {
+            return Some(Action::Tell(format!("Nu am reușit să încarc: {title}. Încărcați dvs.")));
+        }
+    }
+    None
+}
+
+/// The slots that still have their "Încarcă" button, with the button and the title.
+fn empty_slots(nodes: &[Node], names: &[String]) -> Vec<(Slot, usize, String)> {
     let mut from = 0;
-    for button in buttons {
+    let mut found = Vec::new();
+    for button in (0..nodes.len()).filter(|i| nodes[*i].control_type == BUTTON && names[*i] == UPLOAD) {
         // The title of a slot is "Captură foto ...", or else among the last few texts before
         // its button.
         let texts: Vec<&str> = names[from..button].iter().map(String::as_str).filter(|n| !n.is_empty()).collect();
         let titled = texts.iter().rev().find(|t| t.split(' ').skip(1).any(|w| w == "foto") && !t.starts_with("capturi"));
         let title = titled.map_or_else(|| texts[texts.len().saturating_sub(4)..].join(" "), |t| t.to_string());
         from = button + 1;
-        let Some(slot) = folders::slot(&title) else { continue };
-        if slot == Slot::Diagnosis || !nodes[button].enabled || !op.once(&format!("upload {slot:?}")) {
-            continue;
+        if let Some(slot) = folders::slot(&title) {
+            found.push((slot, button, title));
         }
-        return Some(match folders::file_for(&folder, slot) {
-            Some(file) => Action::Press { index: button, then: Then::Upload(file) },
-            None => Action::Tell(format!("Nu găsesc în dosar poza pentru: {title}.")),
-        });
     }
-    None
+    found
 }
 
 fn plate(nodes: &[Node], boxes: &[(usize, String)], op: &mut Operation) -> Option<Action> {
@@ -958,7 +1015,7 @@ mod tests {
     #[test]
     fn uploads_each_slot_once_and_says_what_is_missing() {
         let mut op = Operation { folder: Some(folder("Admis")), ..Default::default() };
-        let page = [
+        let mut page = [
             at(50020, "Listing frânare"),
             at(50020, "Fotografie obligatorie"),
             button("Încarcă"),
@@ -968,6 +1025,8 @@ mod tests {
             button("Încarcă"),
         ];
         assert_eq!(next(&page, None, &mut op, &[]), Some(Action::Press { index: 2, then: Then::Upload("f.png".into()) }));
+        assert_eq!(next(&page, None, &mut op, &[]), None);
+        page[2] = button("Vizualizează");
         assert!(matches!(next(&page, None, &mut op, &[]), Some(Action::Tell(_))));
         assert_eq!(next(&page, None, &mut op, &[]), None);
     }
@@ -987,6 +1046,98 @@ mod tests {
         assert_eq!(next(&busy, None, &mut op, &[]), None);
         assert_eq!(next(&page, None, &mut op, &[]), Some(Action::Press { index: 11, then: Then::Upload("f.png".into()) }));
         assert_eq!(next(&page, None, &mut op, &[]), None);
+    }
+
+    /// The photo page of a petrol car as recorded at the station, with these slots filled.
+    fn photo_page(filled: &[&str]) -> Vec<Node> {
+        let slots = [
+            ("la finalul ITP cu ansamblu vehicul cu ecusonul vizibil", true),
+            ("zona stand frânare", true),
+            ("compartiment motor", true),
+            ("odometru", true),
+            ("suplimentară 1", false),
+            ("listing frânare", true),
+            ("listing poluare", true),
+            ("listing OBD", true),
+            ("listing poluare altele", false),
+        ];
+        let mut page = vec![button("Pasul următor"), at(50020, "Capturi foto vehicul")];
+        for (title, required) in slots {
+            page.push(at(50020, &format!("Captură foto {title}")));
+            if required {
+                page.push(at(50020, "Fotografie obligatorie"));
+            }
+            if filled.iter().any(|f| title.contains(f)) {
+                page.extend(["Vizualizează", "Șterge", "Descarcă fotografie"].map(button));
+            } else {
+                page.extend([button("Încarcă"), at(50020, "Lipsă fotografie")]);
+            }
+        }
+        page
+    }
+
+    #[test]
+    fn uploads_every_photo_and_report_one_after_the_other() {
+        let root = tempfile::tempdir().unwrap();
+        let all = [
+            ("ansamblu", "ansamblu_vehicul.jpg"),
+            ("zona stand", "stand_frane.jpg"),
+            ("motor", "compartiment_motor.jpg"),
+            ("odometru", "odometru.jpg"),
+            ("listing frânare", "f.png"),
+            ("listing poluare", "g.png"),
+        ];
+        for (_, file) in &all[..4] {
+            std::fs::write(root.path().join(file), "").unwrap();
+        }
+        let folder = CarFolder { path: root.path().into(), ..folder("Admis") };
+        let mut op = Operation { folder: Some(folder), ..Default::default() };
+        let mut filled = Vec::new();
+        for (title, file) in all {
+            let page = photo_page(&filled);
+            let Some(Action::Press { index, then: Then::Upload(sent) }) = next(&page, None, &mut op, &[]) else {
+                panic!("{title} is not uploaded")
+            };
+            assert_eq!((page[index].name.as_str(), sent.file_name().unwrap().to_str().unwrap()), ("Încarcă", file));
+            assert!(page[..index].iter().rev().find(|n| n.name.starts_with("Captură")).unwrap().name.contains(title));
+            // SIRAR is still busy with it.
+            assert_eq!(next(&page, None, &mut op, &[]), None);
+            filled.push(title);
+        }
+        assert_eq!(next(&photo_page(&filled), None, &mut op, &[]), None);
+        // Deleted by the inspector: stays deleted.
+        assert_eq!(next(&photo_page(&filled[1..]), None, &mut op, &[]), None);
+        assert_eq!(next(&photo_page(&filled[..5]), None, &mut op, &[]), None);
+        assert_eq!(op.uploading(), None);
+    }
+
+    #[test]
+    fn tries_a_failed_upload_again_and_then_goes_on() {
+        let mut op = ready();
+        let page = photo_page(&["ansamblu", "zona stand", "motor", "odometru"]);
+        let sent = |action: Option<Action>| match action {
+            Some(Action::Press { then: Then::Upload(file), .. }) => file.to_string_lossy().into_owned(),
+            other => format!("{other:?}"),
+        };
+        // The file dialog did not open.
+        for _ in 0..2 {
+            assert_eq!(sent(next(&page, None, &mut op, &[])), "f.png");
+            assert_eq!(op.upload_failed(), Some(Slot::BrakeReport));
+        }
+        // It opened, but SIRAR never showed the picture.
+        assert_eq!(sent(next(&page, None, &mut op, &[])), "f.png");
+        for _ in 0..UPLOAD_READS {
+            assert_eq!(next(&page, None, &mut op, &[]), None);
+        }
+        assert!(matches!(next(&page, None, &mut op, &[]), Some(Action::Tell(t)) if t.contains("listing franare")));
+        assert_eq!(sent(next(&page, None, &mut op, &[])), "g.png");
+
+        // A progress bar that never goes away does not stop the uploads for good.
+        let mut op = ready();
+        let mut busy = page.clone();
+        busy.push(at(PROGRESS_BAR, ""));
+        let first = (0..100).find(|_| next(&busy, None, &mut op, &[]).is_some());
+        assert_eq!(first, Some(UPLOAD_READS as usize - 1));
     }
 
     #[test]

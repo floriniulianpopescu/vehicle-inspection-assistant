@@ -314,7 +314,12 @@ fn watch(app: AppHandle, shared: Shared) {
                 }
                 let logging_in = inner.note.as_ref().is_some_and(|n| n.running);
                 // Still the active window? Nothing is done in any other.
-                if screen == screen::Screen::Login || logging_in || sirar::front() != Some(window) {
+                // An open Windows dialog belongs to the inspector.
+                if screen == screen::Screen::Login
+                    || logging_in
+                    || sirar::front() != Some(window)
+                    || sirar::dialog(window).is_some()
+                {
                     None
                 } else {
                     inner
@@ -324,7 +329,16 @@ fn watch(app: AppHandle, shared: Shared) {
                 }
             };
             if let (Some(action), Ok(reader)) = (action, &reader) {
-                let (failed, text) = match perform(reader, window, &page, action) {
+                let upload = matches!(action, Action::Press { then: Then::Upload(_), .. });
+                let result = perform(reader, window, &page, action);
+                if upload {
+                    let mut inner = lock(&shared);
+                    let slot = inner.operations.get_mut(&window).and_then(|op| {
+                        if result.is_err() { op.upload_failed() } else { op.uploading() }
+                    });
+                    log_upload(&inner.dir, &format!("{slot:?}: {result:?}"));
+                }
+                let (failed, text) = match result {
                     Ok(None) => continue,
                     Ok(Some(text)) => (false, text),
                     Err(text) => (true, text),
@@ -362,6 +376,18 @@ fn watch(app: AppHandle, shared: Shared) {
             }
         }
         thread::sleep(POLL.max(started.elapsed().min(Duration::from_secs(2)) * REST_FACTOR));
+    }
+}
+
+/// Which upload worked and which did not, for finding out why. Holds file names, no car data.
+fn log_upload(dir: &Path, text: &str) {
+    use std::io::Write;
+    let file = dir.join("uploads.log");
+    // Starts over now and then, so it never grows large.
+    let fresh = fs::metadata(&file).is_ok_and(|m| m.len() > 200_000);
+    let opened = fs::File::options().create(true).write(true).append(!fresh).truncate(fresh).open(file);
+    if let Ok(mut file) = opened {
+        let _ = writeln!(file, "{} {text}", Local::now().format("%Y-%m-%d %H:%M:%S"));
     }
 }
 

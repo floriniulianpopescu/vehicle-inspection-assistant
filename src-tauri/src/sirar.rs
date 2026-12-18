@@ -107,7 +107,7 @@ mod platform {
     };
     use windows::core::{BOOL, BSTR, HSTRING, Interface, PWSTR};
 
-    use super::{Page, WindowId, pressable};
+    use super::{Page, UPLOAD, WindowId, pressable};
     use crate::screen::normalize;
     use crate::screen::{Kind, Node, Screen, recognize};
 
@@ -119,6 +119,8 @@ mod platform {
     const DIALOG_OK: i32 = 1;
     const DIALOG_FILE_NAME: i32 = 1148;
     const DIALOG_WAIT: Duration = Duration::from_secs(15);
+    /// Shorter, because the upload is tried again.
+    const FILE_DIALOG_WAIT: Duration = Duration::from_secs(8);
     /// Fewer elements than this is just the window frame, not a page.
     const MIN_NODES: usize = 8;
     const MAX_NODES: usize = 5000;
@@ -212,6 +214,13 @@ mod platform {
                 let name = element.CurrentName().map(|s| normalize(&s.to_string())).unwrap_or_default();
                 if !pressable(&name) {
                     return Err("Ecranul SIRAR s-a schimbat. Continuați dvs.".into());
+                }
+                if name == UPLOAD
+                    && let Ok(item) =
+                        element.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId)
+                {
+                    // Most slots are below the visible part of the page.
+                    let _ = item.ScrollIntoView();
                 }
                 element
                     .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
@@ -318,13 +327,17 @@ mod platform {
             .map(|d| d.0 as WindowId)
     }
 
-    fn wait_for<T>(mut look: impl FnMut() -> Option<T>) -> Option<T> {
+    fn wait_for<T>(look: impl FnMut() -> Option<T>) -> Option<T> {
+        wait_up_to(DIALOG_WAIT, look)
+    }
+
+    fn wait_up_to<T>(limit: Duration, mut look: impl FnMut() -> Option<T>) -> Option<T> {
         let started = Instant::now();
         loop {
             if let Some(found) = look() {
                 return Some(found);
             }
-            if started.elapsed() > DIALOG_WAIT {
+            if started.elapsed() > limit {
                 return None;
             }
             std::thread::sleep(Duration::from_millis(150));
@@ -358,7 +371,7 @@ mod platform {
 
     /// Types the path in the Open dialog and confirms it.
     pub fn choose_file(window: WindowId, file: &Path) -> Result<(), String> {
-        let (dialog, name_box) = wait_for(|| {
+        let (dialog, name_box) = wait_up_to(FILE_DIALOG_WAIT, || {
             let dialog = handle(dialog(window)?);
             let parts = collect(|add, list| {
                 let _ = unsafe { EnumChildWindows(Some(dialog), add, list) };
@@ -390,8 +403,15 @@ mod platform {
             );
             result.min(now.len())
         };
+        let was_front = unsafe { GetForegroundWindow() } == dialog;
         if String::from_utf16_lossy(&now[..length]) != wanted || !accept(window, dialog) {
             return Err(FAILED.into());
+        }
+        // Windows should go back to SIRAR by itself. If not, the next picture would wait until
+        // the inspector clicks on it.
+        let back = || (front() == Some(window)).then_some(());
+        if was_front && wait_up_to(Duration::from_millis(600), back).is_none() {
+            let _ = unsafe { SetForegroundWindow(handle(window)) };
         }
         Ok(())
     }
