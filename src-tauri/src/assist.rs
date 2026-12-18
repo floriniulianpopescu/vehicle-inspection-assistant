@@ -31,8 +31,9 @@ pub enum Action {
     Open { index: usize },
     /// An answer in a list; `what` names the section for the inspector.
     Choose { index: usize, what: &'static str },
-    Screenshot(PathBuf),
-    Rename { folder: PathBuf, code: String },
+    /// Names every file in the folder after the transaction code, after taking a picture of
+    /// "ITP salvat" if asked to.
+    Rename { folder: PathBuf, code: String, screenshot: bool },
     Tell(String),
 }
 
@@ -57,6 +58,8 @@ pub struct Operation {
     pub unsure_vin: Option<String>,
     pub identification_saved: bool,
     pub itp_saved: bool,
+    /// "Cod tranzacție" of the saved ITP.
+    code: Option<String>,
     pub km: Option<u32>,
     pub folder: Option<CarFolder>,
     /// Why there is no folder, once it was looked for.
@@ -229,29 +232,38 @@ fn print_button(nodes: &[Node], names: &[String]) -> Option<usize> {
 }
 
 fn after_itp(nodes: &[Node], names: &[String], selected: Option<&str>, op: &mut Operation) -> Option<Action> {
-    if op.process == Some(Process::Identification) || recognize(nodes) != Screen::ItpSaved {
+    if op.process == Some(Process::Identification) {
         return None;
+    }
+    if recognize(nodes) != Screen::ItpSaved {
+        // The inspector went on before the picture was taken: the files still get their names.
+        if !names.iter().any(|n| n == "certificat itp") {
+            return None;
+        }
+        let (folder, code) = (op.folder.as_ref()?.path.clone(), op.code.clone()?);
+        return op.once("rename").then_some(Action::Rename { folder, code, screenshot: false });
     }
     let code = transaction_code(names)?;
     op.itp_saved = true;
+    op.code = Some(code.to_uppercase());
     let Some(folder) = op.folder.as_ref().map(|f| f.path.clone()) else {
         return op
             .once("no folder")
             .then(|| Action::Tell("Nu știu dosarul mașinii. Salvați captura și redenumiți pozele dvs.".into()));
     };
-    if !op.did("screenshot") {
+    if !op.did("rename") {
         // The card is still appearing while the page changes. The next look is half a second later.
         let busy = nodes.iter().any(|n| n.control_type == PROGRESS_BAR);
         let still = std::mem::replace(&mut op.saved_card, nodes.len()) == nodes.len();
         if busy || !still || only_button(nodes, "continua").is_none() {
             return None;
         }
-        op.once("screenshot");
-        return Some(Action::Screenshot(folder.join("itp_salvat.png")));
+        op.once("rename");
+        return Some(Action::Rename { folder, code: code.to_uppercase(), screenshot: true });
     }
-    // The inspector double-clicks the code to start the renaming.
-    (selected.is_some_and(|s| normalize(s) == code) && op.once("rename"))
-        .then(|| Action::Rename { folder, code: code.to_uppercase() })
+    // A double-click on the code does it once more, if some file was in use.
+    (selected.is_some_and(|s| normalize(s) == code) && op.once("rename again"))
+        .then(|| Action::Rename { folder, code: code.to_uppercase(), screenshot: false })
 }
 
 /// The code shown after "Cod tranzacție", in the same text or one of the next two.
@@ -1187,7 +1199,7 @@ mod tests {
     }
 
     #[test]
-    fn screenshot_then_rename_on_double_click() {
+    fn takes_a_picture_and_renames_when_the_card_is_complete() {
         let page = [at(50020, "ITP salvat"), at(50020, "Cod tranzacție:"), at(50020, "AB12CD34EF"), button("Continuă")];
         let mut op = Operation { folder: Some(folder("Admis")), ..Default::default() };
         // Not while the card is still appearing.
@@ -1196,11 +1208,20 @@ mod tests {
         assert_eq!(next(&early, None, &mut op, &[]), None);
         assert_eq!(next(&early, None, &mut op, &[]), None);
         assert_eq!(next(&page, None, &mut op, &[]), None);
-        assert_eq!(next(&page, None, &mut op, &[]), Some(Action::Screenshot("x/itp_salvat.png".into())));
+        let rename = |screenshot| Some(Action::Rename { folder: "x".into(), code: "AB12CD34EF".into(), screenshot });
+        assert_eq!(next(&page, None, &mut op, &[]), rename(true));
         assert_eq!(next(&page, Some("salvat"), &mut op, &[]), None);
-        let rename = Action::Rename { folder: "x".into(), code: "AB12CD34EF".into() };
-        assert_eq!(next(&page, Some("AB12CD34EF "), &mut op, &[]), Some(rename));
+        // By hand, once more.
+        assert_eq!(next(&page, Some("AB12CD34EF "), &mut op, &[]), rename(false));
         assert_eq!(next(&page, Some("AB12CD34EF"), &mut op, &[]), None);
         assert!(matches!(next(&page, None, &mut Operation::default(), &[]), Some(Action::Tell(_))));
+
+        // "Continuă" pressed at once.
+        let mut op = Operation { folder: Some(folder("Admis")), ..Default::default() };
+        assert_eq!(next(&page, None, &mut op, &[]), None);
+        assert_eq!(next(&[at(50020, "Se încarcă")], None, &mut op, &[]), None);
+        let certificate = [at(50020, "Certificat ITP")];
+        assert_eq!(next(&certificate, None, &mut op, &[]), rename(false));
+        assert_eq!(next(&certificate, None, &mut op, &[]), None);
     }
 }

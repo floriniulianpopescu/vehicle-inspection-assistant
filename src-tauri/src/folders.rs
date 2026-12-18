@@ -1,6 +1,6 @@
 //! Finds a car's photo folder and the right file for each upload, and renames the files.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -259,26 +259,57 @@ pub fn file_for(folder: &CarFolder, slot: Slot) -> Option<PathBuf> {
     }
 }
 
-/// Renames every picture to "CODE (1).jpg", "CODE (2).jpg"... Returns how many.
+/// Renames every file in the folder to "CODE (1).jpg", "CODE (2).png"... Returns how many.
+/// Folders inside it, and the files Windows hides in it, stay as they are.
 pub fn rename_all(folder: &Path, code: &str) -> Result<usize, String> {
     if code.is_empty() || !code.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err("Codul tranzacției nu este valid.".into());
     }
-    let prefix = format!("{code} (");
-    let (done, todo): (Vec<_>, Vec<_>) = images(folder).into_iter().partition(|p| name(p).starts_with(&prefix));
-    let mut number = done.len();
-    for file in &todo {
-        let target = loop {
+    let entries = fs::read_dir(folder).map_err(|e| format!("Nu pot deschide dosarul cu poze: {e}"))?;
+    let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+    files.retain(|p| {
+        let name = name(p).to_lowercase();
+        !name.starts_with(['.', '~']) && name != "thumbs.db" && name != "desktop.ini"
+    });
+    files.sort();
+    let stem = |p: &Path| p.file_stem().unwrap_or_default().to_string_lossy().to_uppercase();
+    // A number is never used twice, whatever the extension.
+    let mut used: HashSet<String> = files.iter().map(|p| stem(p)).collect();
+    let prefix = format!("{} (", code.to_uppercase());
+    let (mut count, mut number, mut failed) = (0, 0, Vec::new());
+    for file in files.iter().filter(|p| !stem(p).starts_with(&prefix)) {
+        let new = loop {
             number += 1;
-            // Checked for every extension, so a number is never used twice.
-            let stem = format!("{code} ({number})");
-            if ["jpg", "jpeg", "png"].iter().all(|e| !folder.join(format!("{stem}.{e}")).exists()) {
-                break folder.join(format!("{stem}.{}", extension(file)));
+            let new = format!("{code} ({number})");
+            if used.insert(new.to_uppercase()) {
+                break new;
             }
         };
-        fs::rename(file, target).map_err(|e| format!("Nu pot redenumi {}: {e}", name(file)))?;
+        let extension = extension(file);
+        let dot = if extension.is_empty() { "" } else { "." };
+        match rename(file, &folder.join(format!("{new}{dot}{extension}"))) {
+            Ok(()) => count += 1,
+            Err(_) => failed.push(name(file)),
+        }
     }
-    Ok(todo.len())
+    if failed.is_empty() {
+        return Ok(count);
+    }
+    Err(format!(
+        "{count} fișiere redenumite cu {code}, dar nu și: {}. Închideți-le și faceți dublu clic pe cod.",
+        failed.join(", ")
+    ))
+}
+
+/// A picture may be in use for a moment, for example while its text is being read.
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    for _ in 0..4 {
+        if fs::rename(from, to).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    fs::rename(from, to)
 }
 
 #[cfg(test)]
@@ -369,16 +400,27 @@ mod tests {
     }
 
     #[test]
-    fn renames_once_and_loses_nothing() {
-        let root = tree(&[]);
-        for file in ["a.jpg", "b.JPG", "c.png", "note.txt", "CODE12345 (2).jpg"] {
+    fn renames_every_file_once_and_loses_nothing() {
+        let root = tree(&["altele"]);
+        let files = ["ansamblu_vehicul.jpg", "b.JPG", "itp_salvat.png", "note.txt", "fara_extensie", "CODE12345 (2).jpg"];
+        for file in files.iter().chain(&["Thumbs.db", "altele/x.jpg"]) {
             put(root.path(), file, file);
         }
-        assert_eq!(rename_all(root.path(), "CODE12345"), Ok(3));
+        assert_eq!(rename_all(root.path(), "CODE12345"), Ok(5));
         assert_eq!(rename_all(root.path(), "CODE12345"), Ok(0));
-        assert_eq!(images(root.path()).len(), 4);
+        let mut kept = Vec::new();
+        for entry in fs::read_dir(root.path()).unwrap().flatten().filter(|e| e.path().is_file()) {
+            if entry.file_name() != "Thumbs.db" {
+                assert!(name(&entry.path()).starts_with("CODE12345 ("));
+                kept.push(fs::read_to_string(entry.path()).unwrap());
+            }
+        }
+        kept.sort();
+        let mut files = files.map(String::from);
+        files.sort();
+        assert_eq!(kept, files);
         assert_eq!(fs::read_to_string(root.path().join("CODE12345 (2).jpg")).unwrap(), "CODE12345 (2).jpg");
-        assert!(root.path().join("note.txt").exists());
+        assert!(root.path().join("Thumbs.db").exists() && root.path().join("altele/x.jpg").exists());
         assert!(rename_all(root.path(), "../x").is_err());
     }
 }

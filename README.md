@@ -38,8 +38,9 @@ Tauri 2 + Rust + React, like the other two apps in the suite. Interface in Roman
   - shows every filled-in value against its RNTR 1 limit, also when the inspector changes it
   - uploads the photos and reports, except the diagnosis report: one at a time, up to 3 tries
     each. `uploads.log`, next to `cars.db`, says how each went
-  - fills in the plate, saves a screenshot of "ITP salvat", and renames the pictures to
-    `CODE (1).jpg` after the inspector double-clicks the transaction code
+  - fills in the plate, saves a screenshot of "ITP salvat", and renames every file in the car's
+    folder to `CODE (1).jpg`, `CODE (2).png`… with the transaction code from that card. If a file was
+    in use, a double-click on the code tries again
 
 It never presses "Caută", "Pasul următor", "Continuă" or "Salvează…". It tries each thing once
 per operation and leaves boxes that already have a value alone. If anything is missing or

@@ -424,13 +424,13 @@ fn perform(reader: &Reader, window: WindowId, page: &Page, action: Action) -> Re
             reader.pick(page, index)?;
             Some(format!("{what}: am ales „Rezultatele sunt conforme”. Verificați înainte de a continua."))
         }
-        Action::Screenshot(file) => {
-            sirar::screenshot(window, &file)?;
-            Some("Captura ITP este salvată. Dublu clic pe cod pentru a redenumi pozele.".into())
-        }
-        Action::Rename { folder, code } => {
-            let count = folders::rename_all(&folder, &code)?;
-            Some(format!("{count} poze redenumite cu {code}."))
+        Action::Rename { folder, code, screenshot } => {
+            let picture = if screenshot { sirar::screenshot(window, &folder.join("itp_salvat.png")) } else { Ok(()) };
+            let renamed = folders::rename_all(&folder, &code).map(|count| format!("{count} fișiere redenumite cu {code}."));
+            match (picture, renamed) {
+                (Ok(()), renamed) => Some(renamed?),
+                (Err(problem), Ok(text) | Err(text)) => return Err(format!("{problem} {text}")),
+            }
         }
         Action::Tell(text) => return Err(text),
     })

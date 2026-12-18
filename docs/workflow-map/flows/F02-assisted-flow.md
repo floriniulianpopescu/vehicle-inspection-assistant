@@ -41,7 +41,7 @@ SIRAR**. The answers behind each choice are in `../open-questions.md`.
 | T9 | Step 3 Deficiențe tehnice | fills in, "Pasul următor" | — |
 | T10 | Step 4 photos | checks, "Pasul următor" | for each "Fotografie obligatorie": "Încarcă", picks the matching file Q-041 |
 | T11 | Step 5 | checks, "Salvează rezultat ITP" | fills in Număr de înmatriculare; leaves Număr de înregistrare empty |
-| T12 | Card "ITP salvat" | double-clicks the code after "Cod tranzacție" | saves a screenshot in the car's folder; after the double-click renames the photos with the code Q-042 |
+| T12 | Card "ITP salvat" | — | saves a screenshot in the car's folder, then renames every file in it with the code after "Cod tranzacție" Q-042 |
 | T13 | "Continuă" → Certificat ITP | "Continuă" | prints as in I7 Q-040 |
 | T14 | Certificat ITP | "Efectuează altă operațiune" | — |
 
