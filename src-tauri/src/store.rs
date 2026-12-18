@@ -78,7 +78,10 @@ impl Store {
         let open = |(id, data): (i64, Vec<u8>)| {
             Some(PastCar { id, ..serde_json::from_slice(&unseal(&data)?).ok()? })
         };
-        Ok(rows.into_iter().filter_map(open).collect())
+        let mut cars: Vec<PastCar> = rows.into_iter().filter_map(open).collect();
+        // Cars brought back from a backup are older than their number says.
+        cars.sort_by_key(|car| std::cmp::Reverse(car.itp_at.max(car.identified_at)));
+        Ok(cars)
     }
 
     /// An Identificare was saved. Done again before the ITP, it is still the same car.
@@ -97,6 +100,22 @@ impl Store {
         car.itp_at = Some(at);
         car.code = Some(code.to_string());
         self.keep(&car)
+    }
+
+    /// Adds the cars of a backup that are not here. Returns how many.
+    pub fn merge(&mut self, cars: &[PastCar]) -> Result<usize, String> {
+        let here = self.history()?;
+        let same = |a: &PastCar, b: &PastCar| {
+            a.vin == b.vin
+                && (a.identified_at.is_some() && a.identified_at == b.identified_at || a.code.is_some() && a.code == b.code)
+        };
+        let mut count = 0;
+        // Oldest first, as they were.
+        for car in cars.iter().rev().filter(|car| !here.iter().any(|known| same(known, car))) {
+            self.keep(&PastCar { id: 0, ..car.clone() })?;
+            count += 1;
+        }
+        Ok(count)
     }
 
     /// The car's entry that has no ITP yet, or a new one (id 0).
@@ -194,14 +213,25 @@ mod tests {
             itp_at: Some(40),
             code: Some("AB12CD34EF".into()),
         };
-        assert_eq!(all[1], first);
+        assert_eq!(all[0], first);
         // Back the next year.
         store.identified(Some("K123456"), A, 90).unwrap();
         let all = store.history().unwrap();
-        assert_eq!((all.len(), all[0].vin.as_str(), all[0].itp_at, &all[2]), (3, A, None, &first));
+        assert_eq!((all.len(), all[0].vin.as_str(), all[0].itp_at, &all[1]), (3, A, None, &first));
         // An ITP whose Identificare was not seen.
         store.itp_saved(Some("M111111"), "WVWZZZ1JZ3W000003", 95, "AB12CD34EG").unwrap();
-        assert_eq!(store.history().unwrap().iter().map(|c| c.id).collect::<Vec<_>>(), [4, 3, 2, 1]);
+        let all = store.history().unwrap();
+        assert_eq!(all.iter().map(|c| c.id).collect::<Vec<_>>(), [4, 3, 1, 2]);
+
+        // A new Windows: one car already there, then the backup of the old one comes back, once.
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        store.identified(Some("N222222"), "WVWZZZ1JZ3W000004", 100).unwrap();
+        assert_eq!(store.merge(&all), Ok(4));
+        assert_eq!(store.merge(&all), Ok(0));
+        let vins: Vec<String> = store.history().unwrap().into_iter().map(|c| c.vin).collect();
+        assert_eq!(vins[0], "WVWZZZ1JZ3W000004");
+        assert_eq!(vins[1..], all.iter().map(|c| c.vin.clone()).collect::<Vec<_>>());
     }
 
     #[test]

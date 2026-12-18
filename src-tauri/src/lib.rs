@@ -1,4 +1,5 @@
 mod assist;
+mod backup;
 mod board;
 mod folders;
 mod limits;
@@ -104,6 +105,9 @@ struct Inner {
     reporting: bool,
     reports: usize,
     save_error: Option<String>,
+    backup: BackupView,
+    /// The history or the backup's settings changed since the last copy.
+    backup_due: bool,
     /// The size to go back to. Set only while the small window is used.
     full_size: Option<PhysicalSize<u32>>,
     dir: PathBuf,
@@ -119,6 +123,20 @@ struct Photos {
     /// How many of today's cars have readable reports.
     cars: usize,
     problem: Option<String>,
+}
+
+/// How the copy of the history is doing.
+#[derive(Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupView {
+    folder: Option<String>,
+    has_password: bool,
+    saved_at: Option<i64>,
+    /// How many cars are in it.
+    cars: usize,
+    problem: Option<String>,
+    /// Something to know that is not a problem.
+    news: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -159,6 +177,7 @@ struct View {
     reports: usize,
     reports_dir: String,
     save_error: Option<String>,
+    backup: BackupView,
 }
 
 impl Inner {
@@ -191,6 +210,7 @@ impl Inner {
             reports: self.reports,
             reports_dir: self.dir.join("probe").to_string_lossy().into_owned(),
             save_error: self.save_error.clone(),
+            backup: self.backup.clone(),
         }
     }
 
@@ -309,9 +329,12 @@ fn watch(app: AppHandle, shared: Shared) {
                 }
                 if let Some(operation) = inner.operations.get_mut(&window)
                     && let Some(store) = &mut inner.store
-                    && let Some(Err(problem)) = keep_in_history(store, operation, &screen, &page.nodes)
+                    && let Some(kept) = keep_in_history(store, operation, &screen, &page.nodes)
                 {
-                    inner.save_error = Some(problem);
+                    match kept {
+                        Ok(()) => inner.backup_due = true,
+                        Err(problem) => inner.save_error = Some(problem),
+                    }
                     let _ = app.emit("state", inner.view());
                 }
                 if reporting
@@ -621,6 +644,73 @@ fn find_photos(app: AppHandle, shared: Shared) {
     }
 }
 
+/// Copies the history to the chosen folder after every change, and brings back what a copy
+/// already there has more, for example from before Windows was reinstalled.
+fn back_up(app: AppHandle, shared: Shared) {
+    const RETRY: Duration = Duration::from_secs(30);
+    let mut failed_at: Option<Instant> = None;
+    loop {
+        thread::sleep(Duration::from_secs(1));
+        let folder = {
+            let mut inner = lock(&shared);
+            // With new settings it is tried again at once.
+            let waiting = failed_at.is_some_and(|t| t.elapsed() < RETRY) && inner.backup.problem.is_some();
+            if !inner.backup_due || !inner.backup.has_password || waiting {
+                continue;
+            }
+            let Some(folder) = inner.settings.backup_folder.clone() else { continue };
+            inner.backup_due = false;
+            folder
+        };
+        let result = copy_history(&shared, &folder);
+        let mut inner = lock(&shared);
+        // Another folder was chosen meanwhile.
+        if inner.settings.backup_folder.as_ref() != Some(&folder) {
+            continue;
+        }
+        failed_at = result.is_err().then(Instant::now);
+        match result {
+            Ok((cars, news)) => {
+                inner.backup.saved_at = Some(now_ms());
+                inner.backup.cars = cars;
+                inner.backup.problem = None;
+                if news.is_some() {
+                    inner.backup.news = news;
+                }
+            }
+            Err(problem) => {
+                inner.backup.problem = Some(problem);
+                inner.backup_due = true;
+            }
+        }
+        let _ = app.emit("state", inner.view());
+    }
+}
+
+/// The lock is free while the key is calculated, which takes some tenths of a second.
+fn copy_history(shared: &Shared, folder: &Path) -> Result<(usize, Option<String>), String> {
+    const CLOSED: &str = "baza de date nu se deschide.";
+    let password = settings::backup_password()?.ok_or("parola copiei nu este salvată.")?;
+    let found = backup::look(folder, &password, &Local::now().format("%Y%m%d").to_string())?;
+    let (cars, news) = {
+        let mut inner = lock(shared);
+        let store = inner.store.as_mut().ok_or(CLOSED)?;
+        let news = match found {
+            backup::Found::Nothing => None,
+            backup::Found::Cars(cars) => {
+                let count = store.merge(&cars)?;
+                (count > 0).then(|| format!("{count} mașini aduse înapoi din copia găsită în dosar."))
+            }
+            backup::Found::Locked(name) => {
+                Some(format!("Copia găsită în dosar are altă parolă. Am păstrat-o cu numele {name}."))
+            }
+        };
+        (store.history()?, news)
+    };
+    backup::save(folder, &password, &cars)?;
+    Ok((cars.len(), news))
+}
+
 fn day_of(ms: i64) -> Option<NaiveDate> {
     Local.timestamp_millis_opt(ms).single().map(|t| t.date_naive())
 }
@@ -896,6 +986,41 @@ async fn choose_photos_root(app: AppHandle, shared: State<'_, Shared>) -> Result
     Ok(inner.view())
 }
 
+/// Asks where the copy of the history should go.
+#[tauri::command]
+async fn choose_backup_folder(app: AppHandle, shared: State<'_, Shared>) -> Result<View, String> {
+    let mut dialog = app.dialog().file();
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&window);
+    }
+    let chosen = dialog.blocking_pick_folder();
+    let mut inner = lock(&shared);
+    if let Some(folder) = chosen {
+        let folder = folder.into_path().map_err(|e| e.to_string())?;
+        inner.backup = BackupView {
+            folder: Some(folder.to_string_lossy().into_owned()),
+            has_password: inner.backup.has_password,
+            ..Default::default()
+        };
+        inner.settings.backup_folder = Some(folder);
+        inner.backup_due = true;
+        write_file(&inner.dir, "settings", &inner.settings).map_err(|e| e.to_string())?;
+    }
+    Ok(inner.view())
+}
+
+#[tauri::command]
+fn set_backup_password(shared: State<Shared>, password: String) -> Result<View, String> {
+    if password.chars().count() < backup::MIN_PASSWORD {
+        return Err(format!("Parola copiei trebuie să aibă cel puțin {} caractere.", backup::MIN_PASSWORD));
+    }
+    settings::set_backup_password(&password)?;
+    let mut inner = lock(&shared);
+    inner.backup = BackupView { folder: inner.backup.folder.clone(), has_password: true, ..Default::default() };
+    inner.backup_due = true;
+    Ok(inner.view())
+}
+
 #[tauri::command]
 fn run_login(app: AppHandle, shared: State<Shared>, id: u64) -> View {
     start_login(app, shared.inner().clone(), id);
@@ -920,6 +1045,12 @@ pub fn run() {
         Ok((cars, store)) => (cars, Some(store), None),
         Err(e) => (Vec::new(), None, Some(format!("baza de date nu se deschide: {e}"))),
     };
+    let settings: Settings = load_file(&dir, "settings");
+    let backup = BackupView {
+        folder: settings.backup_folder.as_ref().map(|f| f.to_string_lossy().into_owned()),
+        has_password: matches!(settings::backup_password(), Ok(Some(_))),
+        ..Default::default()
+    };
     let shared: Shared = Arc::new(Mutex::new(Inner {
         board: Board { cars },
         store,
@@ -928,7 +1059,9 @@ pub fn run() {
         no_stamp: HashSet::new(),
         windows: Vec::new(),
         photos: Photos::default(),
-        settings: load_file(&dir, "settings"),
+        settings,
+        backup,
+        backup_due: true,
         note: None,
         checks: Vec::new(),
         blocked_keys: Vec::new(),
@@ -973,6 +1106,8 @@ pub fn run() {
             thread::spawn(move || hold_keys(handle, state));
             let (handle, state) = (app.handle().clone(), shared.clone());
             thread::spawn(move || find_photos(handle, state));
+            let (handle, state) = (app.handle().clone(), shared.clone());
+            thread::spawn(move || back_up(handle, state));
 
             let open = MenuItem::with_id(app, "open", "Deschide", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Ieșire", true, None::<&str>)?;
@@ -1008,7 +1143,9 @@ pub fn run() {
             save_profile,
             delete_profile,
             run_login,
-            choose_photos_root
+            choose_photos_root,
+            choose_backup_folder,
+            set_backup_password
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

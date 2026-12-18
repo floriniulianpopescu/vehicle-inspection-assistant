@@ -25,6 +25,8 @@ pub struct Settings {
     pub profiles: Vec<Profile>,
     /// The folder that holds the photos, by year, month, day and plate.
     pub photos_root: Option<std::path::PathBuf>,
+    /// Where the copy of the history goes.
+    pub backup_folder: Option<std::path::PathBuf>,
 }
 
 pub struct Secrets {
@@ -89,6 +91,23 @@ impl Settings {
 pub fn secrets(id: u64) -> Result<Secrets, String> {
     let get = |kind| entry(id, kind)?.get_password().map_err(credential_error);
     Ok(Secrets { password: get("parola")?, station_password: get("parola-sitp")? })
+}
+
+/// The password of the backup, if one was chosen.
+pub fn backup_password() -> Result<Option<String>, String> {
+    match backup_entry()?.get_password() {
+        Ok(password) => Ok(Some(password)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(credential_error(e)),
+    }
+}
+
+pub fn set_backup_password(password: &str) -> Result<(), String> {
+    backup_entry()?.set_password(password).map_err(credential_error)
+}
+
+fn backup_entry() -> Result<keyring::Entry, String> {
+    keyring::Entry::new(SERVICE, "copie/parola").map_err(credential_error)
 }
 
 fn entry(id: u64, kind: &str) -> Result<keyring::Entry, String> {

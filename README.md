@@ -85,6 +85,12 @@ ITP were saved, and the transaction code of every car. Also encrypted, kept for 
 the window.
 To read it: `bun tools/show-cars.ts`, as the same Windows user on the same PC.
 
+**Backup** (Configurare, Copia de siguranță): the history is copied after every change to
+`masini-ITP.backup` in a folder of choice, encrypted with the inspector's own password (scrypt,
+AES-256-GCM). `bun tools/show-cars.ts "<file>"` opens it on any PC. On a new Windows, choosing the same
+folder and password brings the cars back; a copy with another password is kept under another name. The
+password is in Windows Credential Manager, and nowhere else.
+
 `settings.json`, in the same folder: the login buttons, without passwords. Passwords are in
 Windows Credential Manager under `VehicleInspectionAssistant`. As with the old scripts,
 anyone at the unlocked PC can log in as any configured inspector.
@@ -108,6 +114,7 @@ anyone at the unlocked PC can log in as any configured inspector.
 | `src-tauri/src/folders.rs` | Finds the car's folder, picks and renames files |
 | `src-tauri/src/stamp.rs` | Stamps the reports for the inspector who logged in |
 | `src-tauri/src/store.rs` | The encrypted car database |
+| `src-tauri/src/backup.rs` | The password-protected copy of the history |
 | `src-tauri/src/probe.rs` | Masked structure reports |
 
 `tools/observe.ps1` is the discovery recorder used on 2026-12-17. The evidence behind the

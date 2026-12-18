@@ -39,6 +39,15 @@ export type View = {
   reports: number;
   reportsDir: string;
   saveError: string | null;
+  /** The password-protected copy of the history. */
+  backup: {
+    folder: string | null;
+    hasPassword: boolean;
+    savedAt: number | null;
+    cars: number;
+    problem: string | null;
+    news: string | null;
+  };
 };
 
 export const api = {
@@ -53,6 +62,8 @@ export const api = {
     invoke<View>("save_profile", { profile, password, stationPassword }),
   deleteProfile: (id: number) => invoke<View>("delete_profile", { id }),
   choosePhotosRoot: () => invoke<View>("choose_photos_root"),
+  chooseBackupFolder: () => invoke<View>("choose_backup_folder"),
+  setBackupPassword: (password: string) => invoke<View>("set_backup_password", { password }),
   login: (id: number) => invoke<View>("run_login", { id }),
   onState: (handler: (view: View) => void) => listen<View>("state", (e) => handler(e.payload)),
 };

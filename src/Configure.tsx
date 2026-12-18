@@ -26,6 +26,95 @@ function readKey(e: KeyboardEvent): string | null {
 
 const BOX = "w-full rounded border border-slate-300 bg-white px-2 py-1";
 
+/** The copy of the history that can be opened without this Windows. */
+function Backup({ view, onChange }: { view: View; onChange: (view: View) => void }) {
+  const { backup } = view;
+  const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
+  const [changing, setChanging] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = (call: Promise<View>, after?: () => void) =>
+    void call.then(
+      (next) => {
+        onChange(next);
+        setError(null);
+        after?.();
+      },
+      (e) => setError(String(e)),
+    );
+  const box = (label: string, value: string, set: (value: string) => void) => (
+    <label className="block text-xs text-slate-700">
+      {label}
+      <input
+        type="password"
+        className={`${BOX} text-sm text-slate-900`}
+        value={value}
+        autoComplete="new-password"
+        onChange={(e) => set(e.target.value)}
+      />
+    </label>
+  );
+
+  return (
+    <>
+      <h2 className="mt-3 font-semibold">Copia de siguranță</h2>
+      <p className="text-xs break-all text-slate-600">
+        {backup.folder ?? "VIN-urile și CIV-urile salvate, criptate cu parola dvs. Alegeți un stick sau alt dosar."}
+      </p>
+      {backup.savedAt !== null && !backup.problem && (
+        <p className="text-xs text-slate-600">
+          Salvată la {new Date(backup.savedAt).toLocaleString("ro-RO", { dateStyle: "short", timeStyle: "short" })} (
+          {backup.cars} {backup.cars === 1 ? "mașină" : "mașini"})
+        </p>
+      )}
+      {backup.news && <p className="rounded bg-slate-200 px-2 py-1 text-xs">{backup.news}</p>}
+      {backup.problem && (
+        <p className="rounded bg-amber-100 px-2 py-1 text-xs text-amber-900">Copia nu este salvată: {backup.problem}</p>
+      )}
+      <button
+        className="rounded border border-slate-300 bg-white px-2.5 py-1.5 hover:bg-slate-100"
+        onClick={() => run(api.chooseBackupFolder())}
+      >
+        {backup.folder ? "Schimbă dosarul copiei" : "Alege dosarul copiei"}
+      </button>
+      {backup.hasPassword && !changing ? (
+        <button
+          className="rounded border border-slate-300 bg-white px-2.5 py-1.5 hover:bg-slate-100"
+          onClick={() => setChanging(true)}
+        >
+          Schimbă parola copiei
+        </button>
+      ) : (
+        <form
+          className="flex flex-col gap-1.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (password !== again) return setError("Cele două parole nu sunt la fel.");
+            run(api.setBackupPassword(password), () => {
+              setPassword("");
+              setAgain("");
+              setChanging(false);
+            });
+          }}
+        >
+          {box("Parola copiei", password, setPassword)}
+          {box("Parola copiei, încă o dată", again, setAgain)}
+          <p className="text-xs text-slate-600">Notați parola. Fără ea, copia nu mai poate fi deschisă de nimeni.</p>
+          <button className="rounded bg-slate-800 px-2.5 py-1.5 font-medium text-white hover:bg-slate-700">
+            Salvează parola
+          </button>
+        </form>
+      )}
+      {error && (
+        <p role="alert" className="rounded bg-red-100 px-2 py-1 text-xs text-red-800">
+          {error}
+        </p>
+      )}
+    </>
+  );
+}
+
 export function Configure({ view, onChange }: { view: View; onChange: (view: View) => void }) {
   const { profiles, photos, photosRoot } = view;
   const [draft, setDraft] = useState<Profile | null>(null);
@@ -109,6 +198,7 @@ export function Configure({ view, onChange }: { view: View; onChange: (view: Vie
         >
           {photosRoot ? "Schimbă dosarul" : "Alege dosarul"}
         </button>
+        <Backup view={view} onChange={onChange} />
         {error && (
           <p role="alert" className="rounded bg-red-100 px-2 py-1 text-xs text-red-800">
             {error}
