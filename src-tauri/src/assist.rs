@@ -63,6 +63,8 @@ pub struct Operation {
     pub no_folder: Option<String>,
     pub facts: Facts,
     preview: Preview,
+    /// The size of the page with "ITP salvat" at the last look, to tell when it is complete.
+    saved_card: usize,
     copied_km: Option<String>,
     last_vin_box: String,
     tried: HashSet<String>,
@@ -220,7 +222,14 @@ fn after_itp(nodes: &[Node], names: &[String], selected: Option<&str>, op: &mut 
             .once("no folder")
             .then(|| Action::Tell("Nu știu dosarul mașinii. Salvați captura și redenumiți pozele dvs.".into()));
     };
-    if op.once("screenshot") {
+    if !op.did("screenshot") {
+        // The card is still appearing while the page changes. The next look is half a second later.
+        let busy = nodes.iter().any(|n| n.control_type == PROGRESS_BAR);
+        let still = std::mem::replace(&mut op.saved_card, nodes.len()) == nodes.len();
+        if busy || !still || only_button(nodes, "continua").is_none() {
+            return None;
+        }
+        op.once("screenshot");
         return Some(Action::Screenshot(folder.join("itp_salvat.png")));
     }
     // The inspector double-clicks the code to start the renaming.
@@ -296,11 +305,7 @@ fn measurements(nodes: &[Node], names: &[String], boxes: &[(usize, String)], op:
             && value_for(label, boxes, &folder).is_none()
             && op.once(&format!("missing {label}"))
         {
-            return Some(Action::Tell(if symbol(label) == Some("opacitate") {
-                "Rapoartele diesel nu se citesc încă. Completați opacitatea dvs.".into()
-            } else {
-                format!("Nu am o valoare pentru „{}”. Completați dvs.", nodes[*index].name)
-            }));
+            return Some(Action::Tell(format!("Nu am o valoare pentru „{}”. Completați dvs.", nodes[*index].name)));
         }
     }
     for what in [Section::Brakes, Section::Emissions] {
@@ -361,8 +366,13 @@ fn outcome(
                 brake_report(report, facts)?
             }
             Section::Emissions => {
-                if ours.iter().any(|(_, label)| symbol(label) == Some("opacitate")) {
-                    return Err("Rapoartele diesel nu se citesc încă.".into());
+                let smoke = |entry: &&(usize, String)| symbol(&entry.1) == Some("opacitate");
+                if ours.iter().any(smoke) {
+                    let (_, report) = folder.report(|r| r.kind == Kind::Smoke).ok_or("Nu găsesc raportul de opacitate.")?;
+                    if !ours.iter().all(smoke) {
+                        return Err("Pagina cere și opacitate, și gaze.".into());
+                    }
+                    return same_values(nodes, boxes, folder, &ours, smoke_report(report, facts)?);
                 }
                 let mut checks = Vec::new();
                 for alternative in [false, true] {
@@ -377,18 +387,31 @@ fn outcome(
                 checks
             }
         };
-        if let Some(check) = checks.iter().find(|c| c.verdict != Verdict::Good) {
-            return Err(format!("{}.", check.text));
-        }
-        let same = |(i, label): &&(usize, String)| {
-            value_for(label, boxes, folder).is_some_and(|v| v == nodes[*i].value.trim().replace(',', "."))
-        };
-        if !ours.iter().all(same) {
-            return Err("Valorile din SIRAR diferă de raport.".into());
-        }
-        Ok(())
+        same_values(nodes, boxes, folder, &ours, checks)
     };
     Some((last, decide()))
+}
+
+/// The last two conditions: every check is good, and SIRAR holds the report's values.
+fn same_values(
+    nodes: &[Node],
+    boxes: &[(usize, String)],
+    folder: &CarFolder,
+    ours: &[&(usize, String)],
+    checks: Vec<Check>,
+) -> Result<(), String> {
+    if let Some(check) = checks.iter().find(|c| c.verdict != Verdict::Good) {
+        return Err(format!("{}.", check.text));
+    }
+    // As numbers: a number box may show 0.00 as 0.
+    let number = |text: &str| text.trim().replace(',', ".").parse::<f64>().ok();
+    let same = |(i, label): &&(usize, String)| {
+        value_for(label, boxes, folder).is_some_and(|v| number(&v).is_some() && number(&v) == number(&nodes[*i].value))
+    };
+    if !ours.iter().all(same) {
+        return Err("Valorile din SIRAR diferă de raport.".into());
+    }
+    Ok(())
 }
 
 const NOT_PASSED: &str = "Raportul nu arată „Admis”.";
@@ -412,6 +435,18 @@ fn brake_report(report: &Report, facts: &Facts) -> Result<Vec<Check>, String> {
         checks.extend(facts.imbalance(SERVICE_IMBALANCE, report.service_imbalance?));
         checks.extend(facts.imbalance(PARKING_IMBALANCE, report.parking_imbalance?));
         Some(checks)
+    };
+    read().ok_or(UNREADABLE.into())
+}
+
+fn smoke_report(report: &Report, facts: &Facts) -> Result<Vec<Check>, String> {
+    if report.passed != Some(true) {
+        return Err(NOT_PASSED.into());
+    }
+    let read = || {
+        let (value, printed) = report.opacity.as_ref()?;
+        let value: f64 = value.parse().ok()?;
+        (value <= (*printed)?).then(|| vec![facts.opacity(value)])
     };
     read().ok_or(UNREADABLE.into())
 }
@@ -510,6 +545,10 @@ fn value_for(label: &str, boxes: &[(usize, String)], folder: &CarFolder) -> Opti
         return value.as_ref().map(|(v, _)| v.clone());
     }
     let symbol = symbol(label)?;
+    if symbol == "opacitate" {
+        let (_, report) = folder.report(|r| r.kind == Kind::Smoke)?;
+        return report.opacity.as_ref().map(|(value, _)| value.clone());
+    }
     let alternative = folders::alternative(label);
     let (_, report) = folder.report(|r| r.kind == Kind::Gas && folders::alternative(&r.fuel) == alternative)?;
     let values = match symbol {
@@ -600,7 +639,7 @@ fn plate(nodes: &[Node], boxes: &[(usize, String)], op: &mut Operation) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reports::{self, tests::{brakes, gas}};
+    use crate::reports::{self, tests::{brakes, gas, smoke}};
     use crate::screen::{self, tests::node};
 
     const VIN: &str = "WVWZZZ1JZ3W000001";
@@ -950,12 +989,36 @@ mod tests {
         let page = step2(["62.5", "34.1", "0.02", "0.01", "1.014", ""], YES, "");
         assert!(matches!(next(&page, None, &mut op, &[]), Some(Action::Tell(t)) if t.contains("„HC”")));
         assert_eq!(next(&page, None, &mut op, &[]), None);
-        let diesel = [
-            edit("Coeficient frână de serviciu", "62.5"),
-            edit("Coeficient frână de staționare", "34.1"),
-            edit("Coeficient de opacitate", ""),
-        ];
-        assert!(matches!(next(&diesel, None, &mut op, &[]), Some(Action::Tell(t)) if t.contains("diesel")));
+    }
+
+    #[test]
+    fn fills_in_and_judges_a_diesel() {
+        let page = |value: &str, emissions: &str| {
+            let combo = |name: &str, chosen: &str| Node { value: chosen.into(), ..at(COMBO_BOX, name) };
+            vec![
+                edit("Coeficient frână de serviciu", "62.5"),
+                edit("Coeficient frână de staționare", "34.1"),
+                combo(BRAKES, YES),
+                edit("Coeficient de opacitate", value),
+                combo(EMISSIONS, emissions),
+            ]
+        };
+        let diesel = |value: &str| {
+            let mut folder = folder("Admis");
+            folder.reports[1].1 = reports::parse(&smoke("B01ABC", "1", value)).unwrap();
+            Operation { folder: Some(folder), ..Default::default() }
+        };
+        let mut op = diesel("0.00");
+        assert_eq!(next(&page("", ""), None, &mut op, &[]), write(3, "0.00"));
+        // The box may show it shorter.
+        assert_eq!(next(&page("0", ""), None, &mut op, &[]), Some(Action::Open { index: 4 }));
+        assert_eq!(next(&open_list(page("0", ""), EMISSIONS), None, &mut op, &[]), choose(6, "Emisii"));
+        // Above the printed maximum, or changed by the inspector.
+        for (report, shown) in [("0.80", "0.80"), ("0.35", "0.3")] {
+            let mut op = diesel(report);
+            assert!(matches!(next(&page(shown, ""), None, &mut op, &[]), Some(Action::Tell(t)) if t.starts_with("Emisii")));
+        }
+        assert_eq!(folders::file_for(op.folder.as_ref().unwrap(), Slot::GasReport), Some("g.png".into()));
     }
 
     #[test]
@@ -970,6 +1033,12 @@ mod tests {
     fn screenshot_then_rename_on_double_click() {
         let page = [at(50020, "ITP salvat"), at(50020, "Cod tranzacție:"), at(50020, "AB12CD34EF"), button("Continuă")];
         let mut op = Operation { folder: Some(folder("Admis")), ..Default::default() };
+        // Not while the card is still appearing.
+        let mut early = page.to_vec();
+        early.push(at(PROGRESS_BAR, ""));
+        assert_eq!(next(&early, None, &mut op, &[]), None);
+        assert_eq!(next(&early, None, &mut op, &[]), None);
+        assert_eq!(next(&page, None, &mut op, &[]), None);
         assert_eq!(next(&page, None, &mut op, &[]), Some(Action::Screenshot("x/itp_salvat.png".into())));
         assert_eq!(next(&page, Some("salvat"), &mut op, &[]), None);
         let rename = Action::Rename { folder: "x".into(), code: "AB12CD34EF".into() };

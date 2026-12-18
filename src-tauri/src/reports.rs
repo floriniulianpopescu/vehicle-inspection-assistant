@@ -1,4 +1,4 @@
-//! Reads the equipment reports (brake tester, gas analyzer, vehicle diagnosis) from the
+//! Reads the equipment reports (brake tester, gas analyzer, opacimeter, vehicle diagnosis) from the
 //! words a text recognizer found on the picture. Anything unclear stays empty.
 
 use crate::screen::{is_vin, normalize};
@@ -16,6 +16,8 @@ pub struct Word {
 pub enum Kind {
     Brakes,
     Gas,
+    /// Diesel: the opacimeter.
+    Smoke,
     Diagnosis,
 }
 
@@ -38,6 +40,8 @@ pub struct Report {
     pub co: Option<[String; 2]>,
     pub lambda: Option<[String; 2]>,
     pub hc: Option<[String; 2]>,
+    /// "K mediu" and the printed maximum.
+    pub opacity: Option<(String, Option<f64>)>,
 }
 
 pub fn parse(words: &[Word]) -> Option<Report> {
@@ -46,6 +50,8 @@ pub fn parse(words: &[Word]) -> Option<Report> {
         Kind::Brakes
     } else if all.contains("analizorgaze") {
         Kind::Gas
+    } else if all.contains("opacimetru") {
+        Kind::Smoke
     } else if all.contains("raportdediagnostic") {
         Kind::Diagnosis
     } else {
@@ -66,6 +72,7 @@ pub fn parse(words: &[Word]) -> Option<Report> {
         co: None,
         lambda: None,
         hc: None,
+        opacity: None,
     };
     if kind == Kind::Diagnosis {
         report.vin = find_after(&all, "vin").map(|s| s.chars().take(17).collect::<String>().to_uppercase()).filter(|v| is_vin(v));
@@ -89,6 +96,10 @@ pub fn parse(words: &[Word]) -> Option<Report> {
             report.service_imbalance = imbalance(words, f64::MIN, *service_end);
             report.parking_imbalance = imbalance(words, *service_end, *parking_end);
         }
+    } else if kind == Kind::Smoke {
+        // With decimals, so the exponent of "m⁻¹" is never taken for the value.
+        let decimal = |text: &String| number(text).filter(|n| n.contains('.'));
+        report.opacity = first("kmediu").iter().find_map(decimal).map(|value| (value, printed_maximum(words)));
     } else {
         report.fuel = first("tipcombustibil").first().map(|s| squash(s)).unwrap_or_default();
         report.co = pair(&first("cocor"));
@@ -128,6 +139,13 @@ fn coefficient(row: &[String]) -> Option<(String, Option<f64>)> {
     let minimum = find_after(&rest, "min")
         .and_then(|s| s.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok());
     Some((value, minimum))
+}
+
+/// The "max 0.70" in the head of the opacimeter's table, in one word or two.
+fn printed_maximum(words: &[Word]) -> Option<f64> {
+    let label = words.iter().find(|w| normalize(&w.text).starts_with("max"))?;
+    let own = label.text.trim_start_matches(|c: char| !c.is_ascii_digit());
+    number(own).or_else(|| number(&right_of(words, label)?.text))?.parse().ok()
 }
 
 /// Both columns or nothing: with one missing there is no telling which one it is.
@@ -273,6 +291,37 @@ pub mod tests {
             (55., 741., 150., 772., "Rezultat"),
             (380., 745., 447., 774., "Admis"),
         ])
+    }
+
+    pub fn smoke(plate: &str, km: &str, value: &str) -> Vec<Word> {
+        words(&[
+            (420., 18., 828., 62., "Opacimetru - OP001"),
+            (64., 118., 136., 146., "Proba"),
+            (206., 121., 224., 146., "K"),
+            (180., 157., 211., 175., "max"),
+            (214., 157., 246., 175., "0.70"),
+            (93., 250., 104., 273., "1"),
+            (190., 252., 237., 276., "0.31"),
+            (326., 254., 367., 278., "779"),
+            (63., 317., 76., 338., "K"),
+            (80., 317., 132., 338., "mediu"),
+            (137., 317., 184., 338., "(m-1)"),
+            (325., 319., 379., 343., value),
+            (742., 520., 888., 543., "Nr. inmatriculare"),
+            (911., 521., 996., 543., plate),
+            (741., 583., 849., 606., "Nr. kilometri"),
+            (911., 584., 970., 606., km),
+            (63., 469., 151., 494., "Rezultat"),
+            (170., 470., 246., 495., "Admis"),
+        ])
+    }
+
+    #[test]
+    fn opacimeter_report() {
+        let r = parse(&smoke("B123ABC", "56104", "0.35")).unwrap();
+        assert_eq!((r.kind, r.plate.as_deref(), r.km, r.passed), (Kind::Smoke, Some("B123ABC"), Some(56104), Some(true)));
+        assert_eq!(r.opacity, Some(("0.35".into(), Some(0.7))));
+        assert_eq!(parse(&smoke("B123ABC", "56104", "O.35")).unwrap().opacity, None);
     }
 
     #[test]

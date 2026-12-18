@@ -40,7 +40,7 @@ It never presses "Caută", "Pasul următor", "Continuă" or "Salvează…". It t
 per operation and leaves boxes that already have a value alone. If anything is missing or
 unclear it leaves it to the inspector and says so. It sends nothing over the network.
 
-Not read yet: diesel (opacimeter) reports. **Oprește** pauses everything except the login keys.
+**Oprește** pauses everything except the login keys.
 
 **First tried on the real SIRAR on 2026-12-18.** Every screen of the flow is readable
 through UI Automation (Q-022), and the code follows the structure reports from that day. Filling in

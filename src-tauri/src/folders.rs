@@ -231,8 +231,9 @@ fn extra(rest: &str) -> String {
     rest.replace("fotografie obligatorie", "").chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
+/// SIRAR writes GPL, GNC, GNL; the gas analyzer "gpl" and "cng".
 pub fn alternative(fuel: &str) -> bool {
-    ["gpl", "gnc", "gnl"].iter().any(|f| fuel.contains(f))
+    ["gpl", "gnc", "gnl", "lpg", "cng", "lng"].iter().any(|f| fuel.contains(f))
 }
 
 pub fn file_for(folder: &CarFolder, slot: Slot) -> Option<PathBuf> {
@@ -247,7 +248,9 @@ pub fn file_for(folder: &CarFolder, slot: Slot) -> Option<PathBuf> {
         Slot::Engine => photo("motor"),
         Slot::Odometer => photo("odometru"),
         Slot::BrakeReport => report(&|r| r.kind == Kind::Brakes),
-        Slot::GasReport => report(&|r| r.kind == Kind::Gas && !alternative(&r.fuel)),
+        Slot::GasReport => {
+            report(&|r| r.kind == Kind::Gas && !alternative(&r.fuel)).or_else(|| report(&|r| r.kind == Kind::Smoke))
+        }
         Slot::AltFuelReport => report(&|r| r.kind == Kind::Gas && alternative(&r.fuel)),
         Slot::Diagnosis => None,
     }
@@ -329,6 +332,11 @@ mod tests {
         // Another car's report in the folder: not trusted.
         put(root.path(), "B02ABC/raport_1_2.png", "gas IF99XYZ 99000");
         assert_eq!(find(&scan(root.path()), 99000, None), Err(0));
+    }
+
+    #[test]
+    fn fuels_as_the_analyzer_prints_them() {
+        assert_eq!(["benzina", "gpl", "cng", "GNC".to_lowercase().as_str()].map(alternative), [false, true, true, true]);
     }
 
     #[test]
