@@ -71,6 +71,11 @@ pub fn normalize(text: &str) -> String {
     mapped.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The last 6 characters, by which the inspectors know the car.
+pub fn vin_end(vin: &str) -> &str {
+    vin.char_indices().rev().nth(5).map_or(vin, |(start, _)| &vin[start..])
+}
+
 pub fn recognize(nodes: &[Node]) -> Screen {
     let names: Vec<String> = nodes.iter().map(|n| normalize(&n.name)).collect();
     let has = |label: &str| names.iter().any(|n| n.contains(label));

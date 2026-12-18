@@ -6,7 +6,8 @@ Tauri 2 + Rust + React, like the other two apps in the suite. Interface in Roman
 ## What it does
 
 - **Car board (A-08).** Shows each car waiting for its ITP with a 20-minute countdown.
-  Cars are always named by their Serie CIV, never by the plate.
+  Cars are named by the last 6 characters of their VIN, never by the plate. The CIV is shown only
+  if the VIN was not read.
   When a car becomes available it turns green, beeps and flashes the taskbar button.
 - **Two sizes.** It starts with the full window; **Restrânge** switches to a small one with only
   the timers, as high as the cars waiting (up to three, the rest scroll), and **Extinde** back.
@@ -67,7 +68,8 @@ the ITP steps has not been confirmed on the station yet.
 ## Data kept on the PC
 
 `%LOCALAPPDATA%\VehicleInspectionAssistant\cars.db`: cars in progress, with CIV and VIN,
-encrypted for the current Windows user. Both are deleted when the ITP is saved; unfinished
+encrypted for the current Windows user. When the ITP is saved only the CIV and the
+last 6 characters of the VIN stay, for 5 more minutes; unfinished
 cars after 30 days. Text boxes are never read on
 a login screen, except to check the user and station code the assistant has just filled in.
 Password boxes are never read at all.

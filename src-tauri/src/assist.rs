@@ -12,7 +12,7 @@ use crate::folders::{self, CarFolder, Slot};
 use crate::limits::{self, Check, Facts, Verdict};
 use crate::login::only_button;
 use crate::reports::{Kind, Report};
-use crate::screen::{Node, Process, Screen, civ_text, clean, labelled_boxes, normalize, recognize};
+use crate::screen::{Node, Process, Screen, civ_text, clean, labelled_boxes, normalize, recognize, vin_end};
 
 const BUTTON: i32 = 50000;
 const COMBO_BOX: i32 = 50003;
@@ -110,10 +110,10 @@ impl Operation {
             Some(Process::Itp) => "ITP".to_string(),
             None => "Nicio operațiune".to_string(),
         }];
-        if let Some(civ) = &self.civ {
+        if let Some(vin) = &self.vin {
+            parts.push(vin_end(vin).to_string());
+        } else if let Some(civ) = &self.civ {
             parts.push(format!("CIV {}", civ_text(civ)));
-        } else if let Some(vin) = &self.vin {
-            parts.push(format!("serie …{}", &vin[vin.len().saturating_sub(6)..]));
         }
         if let Some(km) = self.km {
             parts.push(format!("{km} km"));

@@ -27,8 +27,8 @@ function countdown(ms: number) {
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-/** Always the CIV; the end of the VIN only if the CIV was not read. */
-const carName = (car: Car) => car.civ ?? (car.chassisEnd ? `Serie …${car.chassisEnd}` : "Mașină");
+/** The last 6 characters of the VIN; the CIV only if the VIN was not read. */
+const carName = (car: Car) => car.chassisEnd ?? (car.civ ? `CIV ${car.civ}` : "Mașină");
 
 function CarRow({ car, now, run }: { car: Car; now: number; run: (call: Promise<View>) => void }) {
   const done = car.doneAt !== null;
@@ -48,7 +48,6 @@ function CarRow({ car, now, run }: { car: Car; now: number; run: (call: Promise<
             : ready
               ? `Disponibilă din ${clock(car.readyAt)}`
               : `Disponibilă la ${clock(car.readyAt)}`}
-          {car.civ && car.chassisEnd ? `, serie …${car.chassisEnd}` : ""}
         </p>
       </div>
       {!done && (

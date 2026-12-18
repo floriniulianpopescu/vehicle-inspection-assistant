@@ -170,7 +170,7 @@ impl Inner {
                 .map(|c| CarView {
                     id: c.id,
                     civ: c.civ.as_deref().map(screen::civ_text),
-                    chassis_end: c.vin.as_ref().map(|v| v[v.len().saturating_sub(6)..].to_string()),
+                    chassis_end: c.vin.as_deref().map(|v| screen::vin_end(v).to_string()),
                     ready_at: c.ready_at,
                     done_at: c.done_at,
                 })

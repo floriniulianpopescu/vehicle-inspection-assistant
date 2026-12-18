@@ -22,9 +22,9 @@ const SAME_SAVE_MS: i64 = 60_000;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Car {
     pub id: u64,
-    /// The car's name in the list, for as long as it is there.
     pub civ: Option<String>,
-    /// Kept until the ITP is saved, to fill in the second search.
+    /// Kept until the ITP is saved, to fill in the second search. After that only its end,
+    /// the name of the car in the list.
     pub vin: Option<String>,
     pub ready_at: i64,
     pub alerted: bool,
@@ -121,7 +121,7 @@ impl Board {
     fn finish(&mut self, op: &Operation, now: i64) -> bool {
         let Some(car) = self.current(op) else { return false };
         car.done_at = Some(now);
-        car.vin = None;
+        car.vin = car.vin.take().map(|vin| screen::vin_end(&vin).to_string());
         true
     }
 
@@ -226,7 +226,7 @@ mod tests {
         assert!(see(&mut board, &mut one, Screen::ItpSaved, 25 * MIN));
         assert!(!see(&mut board, &mut one, Screen::ItpSaved, 25 * MIN + 1000));
         assert!(board.cars[0].done_at.is_some() && board.cars[1].done_at.is_none());
-        assert_eq!((board.cars[0].civ.as_deref(), &board.cars[0].vin), (Some("K123456"), &None), "only the VIN is forgotten");
+        assert_eq!(board.cars[0].vin.as_deref(), Some(screen::vin_end(A)), "only the end of the VIN is kept");
         board.tick(31 * MIN);
         assert_eq!(board.cars.len(), 1);
     }
