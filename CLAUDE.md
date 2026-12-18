@@ -3,8 +3,7 @@
 Windows assistant for the ITP workflow in the RAR application (Romania).
 
 **Current phase: building, one feature at a time** (started 2026-12-18; see `README.md`).
-Version 0.1 only reads SIRAR. Features that type into it wait for the structure reports
-from a real station (Q-022). Read `docs/plan.md` first, then `docs/workflow-map/README.md`. Update the map as new evidence arrives; follow its
+Nothing has been tested against the real SIRAR yet (Q-022). Read `docs/plan.md` first, then `docs/workflow-map/README.md`. Update the map as new evidence arrives; follow its
 evidence rules (source tag + confidence on every claim, unknowns go to
 `docs/workflow-map/open-questions.md`, never guess).
 
@@ -12,6 +11,9 @@ evidence rules (source tag + confidence on every claim, unknowns go to
   equipment report PNGs) into SIRAR, but **never advances, saves or submits**: it never presses
   "Pasul următor", "Salvează…" or any final button. The inspector checks
   the typed values against reality and moves on. Decided by the owner on 2026-12-17.
+- Login only: after the inspector presses a key or button, the assistant fills the 4 login
+  fields, presses "Autentificare" and "Selectează", and picks both certificates (asked for by
+  the owner on 2026-12-18). These are the only SIRAR buttons it may press.
 - Never set verdicts (Rezultat, Conformitate dropdowns, deficiencies) automatically.
 - Odometer: type only "Indicație odometru", never "Confirmare indicație odometru".
 - `sessions/` holds raw recordings with personal data — gitignored, never commit it.

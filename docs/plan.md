@@ -24,6 +24,9 @@ Development happens on Linux (Mint); the target is Windows station PCs.
    - It never sets verdicts: Rezultat, the Conformitate dropdowns, deficiencies.
    - Odometer: it may type **only "Indicație odometru"**. "Confirmare indicație odometru"
      is always typed by the inspector (the deliberate second entry). Decided 2026-12-17, Q-024.
+   - Login (asked for by the owner on 2026-12-18): on the inspector's key press the assistant
+     fills the 4 login fields, presses "Autentificare", and picks the user and station
+     certificates with "Selectează". It presses no other button in SIRAR.
    - Safeguards: show the source report next to the values it typed; type nothing if a
      value is unreadable or the report does not match the car (plate/date); only fill empty
      fields; keep a local log of what was read and typed.

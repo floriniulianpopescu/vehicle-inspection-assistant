@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { api, type Car, type View } from "./api";
+import { Configure, keyLabel } from "./Configure";
 
 const STATUS: Record<View["status"], { text: string; dot: string }> = {
   paused: { text: "Urmărirea SIRAR este oprită", dot: "bg-slate-400" },
-  waiting: { text: "Aștept fereastra SIRAR", dot: "bg-slate-400" },
+  notRunning: { text: "SIRAR nu este deschis", dot: "bg-slate-400" },
   reading: { text: "Urmăresc SIRAR", dot: "bg-emerald-500" },
   unreadable: { text: "Nu pot citi SIRAR. Adăugați mașinile manual.", dot: "bg-amber-500" },
 };
@@ -44,7 +45,11 @@ function CarRow({ car, now, run }: { car: Car; now: number; run: (call: Promise<
           onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
         />
         <p className="truncate px-1 text-xs text-slate-600">
-          {done ? "ITP salvat" : ready ? `Disponibilă din ${clock(car.readyAt)}` : `Disponibilă la ${clock(car.readyAt)}`}
+          {done
+            ? "ITP salvat"
+            : ready
+              ? `Disponibilă din ${clock(car.readyAt)}`
+              : `Disponibilă la ${clock(car.readyAt)}`}
           {car.label && car.chassisEnd ? `, serie …${car.chassisEnd}` : ""}
         </p>
       </div>
@@ -69,18 +74,25 @@ export default function App() {
   const [view, setView] = useState<View | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [label, setLabel] = useState("");
+  const [tab, setTab] = useState<"cars" | "configure">("cars");
   const [now, setNow] = useState(Date.now);
 
   const run = (call: Promise<View>) =>
-    void call.then((next) => {
-      setView(next);
-      setError(null);
-    }, (e) => setError(String(e)));
+    void call.then(
+      (next) => {
+        setView(next);
+        setError(null);
+      },
+      (e) => setError(String(e)),
+    );
 
   useEffect(() => {
     // Listen first, so nothing is missed between the two.
     const listening = api.onState(setView);
-    listening.then(() => run(api.state()), (e) => setError(String(e)));
+    listening.then(
+      () => run(api.state()),
+      (e) => setError(String(e)),
+    );
     const timer = setInterval(() => setNow(Date.now()), 250);
     return () => {
       clearInterval(timer);
@@ -108,53 +120,107 @@ export default function App() {
         </button>
       </header>
 
+      <nav className="flex gap-1 border-b border-slate-300">
+        {(
+          [
+            ["cars", "Mașini"],
+            ["configure", "Configurare"],
+          ] as const
+        ).map(([id, text]) => (
+          <button
+            key={id}
+            aria-current={tab === id}
+            className="-mb-px border-b-2 border-transparent px-2 py-1 text-slate-600 hover:text-slate-900 aria-[current=true]:border-slate-800 aria-[current=true]:font-semibold aria-[current=true]:text-slate-900"
+            onClick={() => setTab(id)}
+          >
+            {text}
+          </button>
+        ))}
+      </nav>
+
       {problem && <p className="rounded bg-red-100 px-2 py-1 text-xs text-red-800">Eroare: {problem}</p>}
 
-      <form
-        className="flex gap-1.5"
-        onSubmit={(e) => {
-          e.preventDefault();
-          run(api.add(label));
-          setLabel("");
-        }}
-      >
-        <input
-          aria-label="Număr de înmatriculare"
-          className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 uppercase placeholder:normal-case"
-          placeholder="Nr. înmatriculare"
-          maxLength={30}
-          value={label}
-          onChange={(e) => setLabel(e.target.value)}
-        />
-        <button
-          className="rounded bg-slate-800 px-2.5 py-1.5 font-medium text-white hover:bg-slate-700"
-          title="Apăsați imediat după ce ați salvat identificarea"
-        >
-          Pornește 20 min
-        </button>
-      </form>
-
-      <ul className="flex flex-1 flex-col gap-1.5 overflow-y-auto">
-        {cars.map((car) => (
-          <CarRow key={car.id} car={car} now={now} run={run} />
-        ))}
-        {cars.length === 0 && (
-          <li className="px-2 py-6 text-center text-slate-600">
-            Nicio mașină în așteptare. Mașinile apar aici după salvarea identificării.
-          </li>
-        )}
-      </ul>
-
-      <details className="text-xs text-slate-700">
-        <summary className="cursor-pointer">Diagnostic</summary>
-        <label className="mt-1 flex items-center gap-2">
-          <input type="checkbox" checked={view.reporting} onChange={(e) => run(api.report(e.target.checked))} />
-          Salvează structura ecranelor SIRAR ({view.reports})
-        </label>
-        <p className="mt-1 break-all text-slate-600 select-text">
-          Fără valori din câmpuri; textele necunoscute sunt mascate. Dosar: {view.reportsDir}
+      {view.blockedKeys.length > 0 && (
+        <p className="rounded bg-amber-100 px-2 py-1 text-xs text-amber-900">
+          Folosite de alt program: {view.blockedKeys.map(keyLabel).join(", ")}. Opriți scripturile vechi sau alegeți
+          alte taste.
         </p>
-      </details>
+      )}
+
+      {tab === "configure" ? (
+        <Configure profiles={view.profiles} onChange={setView} />
+      ) : (
+        <>
+          {view.profiles.length > 0 && (
+            <div className="grid grid-cols-2 gap-1.5">
+              {view.profiles.map((profile) => (
+                <button
+                  key={profile.id}
+                  disabled={view.login?.running}
+                  className="flex items-center justify-between gap-2 rounded border border-slate-300 bg-white px-2 py-1.5 text-left hover:bg-slate-100 disabled:opacity-50"
+                  onClick={() => run(api.login(profile.id))}
+                >
+                  <span className="truncate font-medium">{profile.name}</span>
+                  <span className="shrink-0 text-xs text-slate-600">{keyLabel(profile.hotkey)}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {view.login && (
+            <p
+              className={`rounded px-2 py-1 text-xs ${view.login.failed ? "bg-amber-100 text-amber-900" : "bg-slate-200"}`}
+            >
+              {view.login.text}
+            </p>
+          )}
+
+          <form
+            className="flex gap-1.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              run(api.add(label));
+              setLabel("");
+            }}
+          >
+            <input
+              aria-label="Număr de înmatriculare"
+              className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 uppercase placeholder:normal-case"
+              placeholder="Nr. înmatriculare"
+              maxLength={30}
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+            />
+            <button
+              className="rounded bg-slate-800 px-2.5 py-1.5 font-medium text-white hover:bg-slate-700"
+              title="Apăsați imediat după ce ați salvat identificarea"
+            >
+              Pornește 20 min
+            </button>
+          </form>
+
+          <ul className="flex flex-1 flex-col gap-1.5 overflow-y-auto">
+            {cars.map((car) => (
+              <CarRow key={car.id} car={car} now={now} run={run} />
+            ))}
+            {cars.length === 0 && (
+              <li className="px-2 py-6 text-center text-slate-600">
+                Nicio mașină în așteptare. Mașinile apar aici după salvarea identificării.
+              </li>
+            )}
+          </ul>
+
+          <details className="text-xs text-slate-700">
+            <summary className="cursor-pointer">Diagnostic</summary>
+            <label className="mt-1 flex items-center gap-2">
+              <input type="checkbox" checked={view.reporting} onChange={(e) => run(api.report(e.target.checked))} />
+              Salvează structura ecranelor SIRAR ({view.reports})
+            </label>
+            <p className="mt-1 break-all text-slate-600 select-text">
+              Fără valori din câmpuri; textele necunoscute sunt mascate. Dosar: {view.reportsDir}
+            </p>
+          </details>
+        </>
+      )}
     </main>
   );
 }

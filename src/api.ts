@@ -10,9 +10,23 @@ export type Car = {
   doneAt: number | null;
 };
 
+export type Profile = {
+  /** 0 until saved. */
+  id: number;
+  name: string;
+  hotkey: string;
+  username: string;
+  stationCode: string;
+  userCertificate: string;
+  stationCertificate: string;
+};
+
 export type View = {
   cars: Car[];
-  status: "paused" | "waiting" | "reading" | "unreadable";
+  profiles: Profile[];
+  login: { running: boolean; failed: boolean; text: string } | null;
+  blockedKeys: string[];
+  status: "paused" | "notRunning" | "reading" | "unreadable";
   watching: boolean;
   reporting: boolean;
   reports: number;
@@ -27,5 +41,10 @@ export const api = {
   remove: (id: number) => invoke<View>("remove_car", { id }),
   watch: (enabled: boolean) => invoke<View>("set_watching", { enabled }),
   report: (enabled: boolean) => invoke<View>("set_reporting", { enabled }),
+  /** An empty password keeps the one already saved. */
+  saveProfile: (profile: Profile, password: string, stationPassword: string) =>
+    invoke<View>("save_profile", { profile, password, stationPassword }),
+  deleteProfile: (id: number) => invoke<View>("delete_profile", { id }),
+  login: (id: number) => invoke<View>("run_login", { id }),
   onState: (handler: (view: View) => void) => listen<View>("state", (e) => handler(e.payload)),
 };

@@ -21,6 +21,7 @@ pub struct Node {
     pub name: String,
     pub automation_id: String,
     pub password: bool,
+    pub enabled: bool,
     /// Only filled for text boxes that are not passwords, and never on login screens.
     pub value: String,
 }
@@ -110,21 +111,29 @@ fn time_left(names: &[String]) -> Option<i64> {
     })
 }
 
+/// Every text box with its label: its own name, or else the text just before it.
+pub fn labelled_boxes(nodes: &[Node]) -> Vec<(usize, String)> {
+    let mut boxes = Vec::new();
+    let mut before = String::new();
+    for (i, node) in nodes.iter().enumerate() {
+        let name = normalize(&node.name);
+        if node.kind == Kind::Edit {
+            let before = std::mem::take(&mut before);
+            boxes.push((i, if name.is_empty() { before } else { name }));
+        } else if !name.is_empty() {
+            before = name;
+        }
+    }
+    boxes
+}
+
 /// The chassis number on screen: the "Număr identificare" box if it has one,
 /// otherwise a VIN shown as text, but only if there is exactly one.
 pub fn chassis_number(nodes: &[Node]) -> Option<String> {
-    let mut label = String::new();
-    for node in nodes {
-        let name = normalize(&node.name);
-        if node.kind == Kind::Edit {
-            let described_by = if name.is_empty() { &label } else { &name };
-            let value = clean(&node.value);
-            if described_by.contains("numar identificare") && value.len() >= 5 {
-                return Some(value);
-            }
-            label.clear();
-        } else if !name.is_empty() {
-            label = name;
+    for (i, label) in labelled_boxes(nodes) {
+        let value = clean(&nodes[i].value);
+        if label.contains("numar identificare") && value.len() >= 5 {
+            return Some(value);
         }
     }
     let mut vins: Vec<String> = nodes
@@ -160,6 +169,7 @@ pub mod tests {
             name: name.into(),
             automation_id: String::new(),
             password: false,
+            enabled: true,
             value: value.into(),
         }
     }
