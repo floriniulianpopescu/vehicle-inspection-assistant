@@ -2,8 +2,9 @@
 
 Windows assistant for the ITP workflow in the RAR application (Romania).
 
-**Current phase: discovery — no code yet.** Read `docs/plan.md` first, then
-`docs/workflow-map/README.md`. Update the map as new evidence arrives; follow its
+**Current phase: building, one feature at a time** (started 2026-12-18; see `README.md`).
+Version 0.1 only reads SIRAR. Features that type into it wait for the structure reports
+from a real station (Q-022). Read `docs/plan.md` first, then `docs/workflow-map/README.md`. Update the map as new evidence arrives; follow its
 evidence rules (source tag + confidence on every claim, unknowns go to
 `docs/workflow-map/open-questions.md`, never guess).
 

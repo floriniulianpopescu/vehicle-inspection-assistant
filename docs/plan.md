@@ -1,6 +1,8 @@
 # Plan: ITP RAR assistant
 
-Status: discovery. **No code yet.** We map the workflow first, from real evidence.
+Status: building, started 2026-12-18 at the owner's request. Version 0.1 is the car board
+(A-08) plus masked structure reports, which replace the manual Step 0 probe. Mapping
+continues alongside, from real evidence.
 
 ## Goal
 
