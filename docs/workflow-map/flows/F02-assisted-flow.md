@@ -18,8 +18,8 @@ SIRAR**. The answers behind each choice are in `../open-questions.md`.
 | # | Screen | Inspector | Assistant |
 |---|--------|-----------|-----------|
 | I1 | Operațiuni SITP | presses "Identificare", then login L1–L3 | L1–L3 |
-| I2 | Search ("Vehicul cu CIV" preselected) | types Serie CIV + Număr identificare, presses "Caută" | remembers both. Later: fills them from a JPG (A-12) |
-| I3 | Result card: found or not | "Începe identificarea" or "Renunță" | — |
+| I2 | Search ("Vehicul cu CIV" preselected) | types Serie CIV + Număr identificare, presses "Caută" | fills in what it knows; covers SIRAR with a warning if the car had an ITP here in the last 5 months Q-060 |
+| I3 | Result card: found or not | "Începe identificarea" or "Renunță" | if found, saves CIV + VIN in the history Q-039 |
 | I4 | Vehicle data | checks it, "Pasul următor" or "Renunță" | — |
 | I5 | Deficiențe identificare | fills in, "Salvează rezultat identificare" or "Renunță" | — |
 | I6 | Card "Identificare salvată" | — | starts 20 min; presses "Tipărește raport ITP" Q-040 |

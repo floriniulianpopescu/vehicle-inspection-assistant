@@ -43,7 +43,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 const POLL: Duration = Duration::from_millis(500);
 /// While a photo is on its way, so the next one follows at once.
-const UPLOAD_POLL: Duration = Duration::from_millis(60);
+const UPLOAD_POLL: Duration = Duration::from_millis(30);
 /// SIRAR windows that are not in front only need their saves noticed.
 const BACKGROUND_POLL: Duration = Duration::from_secs(5);
 /// Reading may take at most about 1/6 of the time, however slow the PC is.
@@ -87,6 +87,11 @@ struct Inner {
     store: Option<Store>,
     /// Every car in the history, to complete the search with.
     known: Vec<Known>,
+    /// VINs from the phone. Kept only until the assistant closes: the database gets a car once
+    /// SIRAR has found it.
+    photographed: Vec<String>,
+    /// Shown over SIRAR until the inspector has read it.
+    alert: Option<Alert>,
     inbox: Inbox,
     /// The diagnosis reports waiting for the folder of their car.
     scans: Vec<Scan>,
@@ -134,6 +139,17 @@ struct Photos {
     /// How many of today's cars have readable reports.
     cars: usize,
     problem: Option<String>,
+}
+
+/// An Identificare was started for a car that already has an ITP.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Alert {
+    #[serde(skip)]
+    window: WindowId,
+    vin: String,
+    itp: String,
+    again: String,
 }
 
 /// The connection with the phone and the tablet.
@@ -200,6 +216,7 @@ struct View {
     backup: BackupView,
     scans: Vec<Scan>,
     link: LinkView,
+    alert: Option<Alert>,
 }
 
 impl Inner {
@@ -235,6 +252,7 @@ impl Inner {
             backup: self.backup.clone(),
             scans: self.scans.clone(),
             link: LinkView { paired: self.link_key.is_some(), ..self.link.clone() },
+            alert: self.alert.clone(),
         }
     }
 
@@ -254,6 +272,15 @@ impl Inner {
             Some(Ok(history)) => self.known = store::known(&history),
             Some(Err(problem)) => self.save_error = Some(problem),
             None => {}
+        }
+        self.add_photographed();
+    }
+
+    fn add_photographed(&mut self) {
+        for vin in &self.photographed {
+            if !self.known.iter().any(|car| car.vin == *vin) {
+                self.known.push(Known { civ: None, vin: vin.clone(), itp_at: None });
+            }
         }
     }
 
@@ -292,8 +319,8 @@ fn now_ms() -> i64 {
 /// The pause before the next look. Only reading slows SIRAR down, so only that counts: the time
 /// spent on an upload or a print must not delay the next step.
 fn rest(reading: Duration, uploading: bool) -> Duration {
-    let least = if uploading { UPLOAD_POLL } else { POLL };
-    least.max(reading.min(Duration::from_secs(2)) * REST_FACTOR)
+    let reading = reading.min(Duration::from_secs(2));
+    if uploading { UPLOAD_POLL.max(reading) } else { POLL.max(reading * REST_FACTOR) }
 }
 
 /// Follows every SIRAR window, and helps in the one in front.
@@ -323,7 +350,9 @@ fn watch(app: AppHandle, shared: Shared) {
         let mut status = if watching { Status::NotRunning } else { Status::Paused };
         for &window in &windows {
             let in_front = front == Some(window);
-            if !in_front && !beside(window) && read_at.get(&window).is_some_and(|t| t.elapsed() < BACKGROUND_POLL) {
+            let recent = read_at.get(&window).is_some_and(|t| t.elapsed() < BACKGROUND_POLL);
+            // The one in front comes first, and its photos do not wait for the others.
+            if !in_front && !beside(window) && (recent || uploading) {
                 // Not read this time: keep what the status was.
                 if status == Status::NotRunning {
                     status = lock(&shared).status;
@@ -346,6 +375,7 @@ fn watch(app: AppHandle, shared: Shared) {
             let selected = (in_front && screen == screen::Screen::ItpSaved)
                 .then(|| reader.as_ref().ok()?.selected_text(&page))
                 .flatten();
+            let mut warn = false;
             let action = {
                 let mut guard = lock(&shared);
                 let inner = &mut *guard;
@@ -372,6 +402,20 @@ fn watch(app: AppHandle, shared: Shared) {
                         Ok(()) => inner.history_changed(),
                         Err(problem) => inner.save_error = Some(problem),
                     }
+                    let _ = app.emit("state", inner.view());
+                }
+                if let Some(operation) = inner.operations.get_mut(&window)
+                    && let Some(found) =
+                        assist::recent_itp(operation, &screen, &inner.known, Local::now().date_naive())
+                {
+                    let date = |day: NaiveDate| day.format("%d.%m.%Y").to_string();
+                    let alert = Alert { window, vin: found.vin, itp: date(found.itp), again: date(found.again) };
+                    if !inner.note.as_ref().is_some_and(|n| n.running) {
+                        let text = format!("Mașina {} are deja ITP din {}.", screen::vin_end(&alert.vin), alert.itp);
+                        inner.note = Some(Note { running: false, failed: true, text });
+                    }
+                    inner.alert = Some(alert);
+                    warn = true;
                     let _ = app.emit("state", inner.view());
                 }
                 if reporting
@@ -402,7 +446,7 @@ fn watch(app: AppHandle, shared: Shared) {
                 let dialog = sirar::dialog(window).is_some();
                 let photos = assist::has_empty_slots(&page.nodes);
                 let active = sirar::front() == Some(window) || photos && beside(window);
-                let action = if screen == screen::Screen::Login || logging_in || !active || dialog {
+                let action = if screen == screen::Screen::Login || logging_in || !active || dialog || inner.alert.is_some() {
                     None
                 } else {
                     inner.operations.get_mut(&window).and_then(|op| {
@@ -429,15 +473,32 @@ fn watch(app: AppHandle, shared: Shared) {
                 }
                 action
             };
+            // The lock is free: showing a window waits for the main thread.
+            if warn {
+                show_alert(&app, window);
+            }
             if let (Some(action), Ok(reader)) = (action, &reader) {
-                let upload = matches!(action, Action::Press { then: Then::Upload(_), .. });
+                let upload = match &action {
+                    Action::Press { index, then: Then::Upload(_) } => Some(*index),
+                    _ => None,
+                };
+                let started = Instant::now();
                 let result = perform(reader, window, &page, action);
-                if upload {
+                if let Some(button) = upload {
+                    let chosen = started.elapsed();
+                    let shown = result.is_ok() && reader.uploaded(&page, button);
+                    let times = format!(
+                        "page read {} ms, file window {} ms, picture {} after {} ms",
+                        took.as_millis(),
+                        chosen.as_millis(),
+                        if shown { "shown" } else { "not shown" },
+                        (started.elapsed() - chosen).as_millis()
+                    );
                     let mut inner = lock(&shared);
                     let slot = inner.operations.get_mut(&window).and_then(|op| {
                         if result.is_err() { op.upload_failed() } else { op.uploading() }
                     });
-                    log_upload(&inner.dir, &format!("{slot:?}: {result:?}"));
+                    log_upload(&inner.dir, &format!("{slot:?}: {result:?}, {times}"));
                 }
                 let (failed, text) = match result {
                     Ok(None) => continue,
@@ -452,10 +513,18 @@ fn watch(app: AppHandle, shared: Shared) {
                 }
             }
         }
+        let mut close_alert = false;
         {
             let mut inner = lock(&shared);
             inner.operations.retain(|w, _| windows.contains(w));
             inner.logins.retain(|w, _| windows.contains(w));
+            // Given up, or another car was typed.
+            let over = |a: &Alert| inner.operations.get(&a.window).and_then(|op| op.warned.as_ref()) != Some(&a.vin);
+            if inner.alert.as_ref().is_some_and(over) {
+                inner.alert = None;
+                let _ = app.emit("state", inner.view());
+                close_alert = true;
+            }
             let mut shown: Vec<WindowView> = inner
                 .operations
                 .iter()
@@ -476,11 +545,27 @@ fn watch(app: AppHandle, shared: Shared) {
                 let _ = app.emit("state", inner.view());
             }
         }
+        if close_alert && let Some(window) = app.get_webview_window("alert") {
+            let _ = window.hide();
+        }
         thread::sleep(rest(reading_time, uploading));
     }
 }
 
-/// Writes down a saved Identificare or ITP, once. None if there is nothing to write.
+/// Covers the SIRAR window with the warning and takes the keyboard, so the inspector cannot go on
+/// without seeing it.
+fn show_alert(app: &AppHandle, over: WindowId) {
+    sirar::beep();
+    let Some(window) = app.get_webview_window("alert") else { return };
+    if let Some((x, y, width, height)) = sirar::area(over) {
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+        let _ = window.set_size(PhysicalSize::new(width, height));
+    }
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+/// Writes down a car for which SIRAR has found the typed CIV and VIN, and a saved ITP, once. None if there is nothing to write.
 fn keep_in_history(
     store: &mut Store,
     op: &mut Operation,
@@ -490,12 +575,17 @@ fn keep_in_history(
     let vin = op.vin.clone()?;
     let civ = op.civ.clone();
     match screen {
-        screen::Screen::IdentificationSaved if op.identification_saved && op.once("identification in history") => {
-            Some(store.identified(civ.as_deref(), &vin, now_ms()))
-        }
         screen::Screen::ItpSaved if op.process != Some(screen::Process::Identification) => {
             let code = assist::saved_code(nodes)?;
             op.once("itp in history").then(|| store.itp_saved(civ.as_deref(), &vin, now_ms(), &code))
+        }
+        screen::Screen::ItpSaved => None,
+        // Also once it is saved, for when the assistant was started after the car was found.
+        _ if op.process == Some(screen::Process::Identification)
+            && (op.identification_saved || assist::car_found(nodes))
+            && op.once("identification in history") =>
+        {
+            Some(store.identified(civ.as_deref(), &vin, now_ms()))
         }
         _ => None,
     }
@@ -736,8 +826,10 @@ fn take_in(shared: &Shared, message: link::Message, pages: &[Vec<u8>]) -> Result
                 return Err("VIN-ul nu este valid.".into());
             }
             let mut inner = lock(shared);
-            inner.store.as_mut().ok_or("Baza de date a asistentului nu se deschide.")?.photographed(&vin, now_ms())?;
-            inner.history_changed();
+            if !inner.photographed.contains(&vin) {
+                inner.photographed.push(vin.clone());
+            }
+            inner.add_photographed();
             (false, format!("VIN primit: …{}. La Identificare scrieți ultimele 4.", screen::vin_end(&vin)))
         }
         link::Message::Scan { id, vin, .. } => {
@@ -849,7 +941,7 @@ fn copy_history(shared: &Shared, folder: &Path) -> Result<(usize, Option<String>
             }
         };
         let cars = store.history()?;
-        inner.known = store::known(&cars);
+        inner.learn_cars();
         (cars, news)
     };
     backup::save(folder, &password, &cars)?;
@@ -1192,6 +1284,24 @@ fn set_scan_vin(shared: State<Shared>, id: String, vin: String) -> Result<View, 
     Ok(inner.view())
 }
 
+/// The inspector has read the warning.
+#[tauri::command]
+fn close_alert(app: AppHandle, shared: State<Shared>) {
+    let alert = {
+        let mut inner = lock(&shared);
+        let alert = inner.alert.take();
+        let _ = app.emit("state", inner.view());
+        alert
+    };
+    // First, while Windows still lets the assistant choose who is next.
+    if let Some(alert) = alert {
+        sirar::focus(alert.window);
+    }
+    if let Some(window) = app.get_webview_window("alert") {
+        let _ = window.hide();
+    }
+}
+
 #[tauri::command]
 fn run_login(app: AppHandle, shared: State<Shared>, id: u64) -> View {
     start_login(app, shared.inner().clone(), id);
@@ -1230,6 +1340,8 @@ pub fn run() {
         scans: Vec::new(),
         link_key,
         link: LinkView::default(),
+        photographed: Vec::new(),
+        alert: None,
         inbox: Inbox::new(dir.join("diagnosis")),
         operations: HashMap::new(),
         logins: HashMap::new(),
@@ -1272,7 +1384,10 @@ pub fn run() {
             // Closing keeps the countdowns and keys working; "Ieșire" in the tray quits.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                if let Some(window) = window.app_handle().get_webview_window("main") {
+                // The warning closes only with its button.
+                if window.label() == "main"
+                    && let Some(window) = window.app_handle().get_webview_window("main")
+                {
                     sirar::hide(&window);
                 }
             }
@@ -1317,6 +1432,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            close_alert,
             set_scan_vin,
             pairing_code,
             get_state,
@@ -1338,11 +1454,48 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use screen::{Kind, tests::node};
+
+    #[test]
+    fn a_car_is_saved_only_when_sirar_has_found_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let (mut board, mut op) = (Board { cars: Vec::new() }, Operation::default());
+        let typed = |civ: &str, vin: &str, card: &[&str]| {
+            let mut page = vec![
+                node(Kind::Text, "Identificare", ""),
+                node(Kind::Edit, "Serie CIV", civ),
+                node(Kind::Edit, "Număr identificare", vin),
+                node(Kind::Other, "Caută", ""),
+            ];
+            page.extend(card.iter().map(|text| node(Kind::Other, text, "")));
+            page
+        };
+        let mut look = |page: &[screen::Node], store: &mut Store| {
+            let screen = screen::recognize(page);
+            board.observe(&mut op, &screen, page, true, 0);
+            keep_in_history(store, &mut op, &screen, page)
+        };
+        // Typed, with a mistake in it, and then not found.
+        assert_eq!(look(&typed("K-123456", "WVWZZZ1JZ3W000007", &[]), &mut store), None);
+        assert_eq!(look(&typed("K-123456", "WVWZZZ1JZ3W000007", &["Renunță"]), &mut store), None);
+        assert_eq!(store.history().unwrap(), []);
+        let found = typed("K-123456", "WVWZZZ1JZ3W000001", &["Începe identificarea", "Renunță"]);
+        assert_eq!(look(&found, &mut store), Some(Ok(())));
+        assert_eq!(look(&found, &mut store), None);
+        let saved = [node(Kind::Text, "Identificare salvată", "")];
+        assert_eq!(look(&saved, &mut store), None, "already there");
+        let history = store.history().unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!((history[0].civ.as_deref(), history[0].vin.as_str()), (Some("K123456"), "WVWZZZ1JZ3W000001"));
+        assert!(history[0].identified_at.is_some() && history[0].itp_at.is_none());
+        assert_eq!(look(&[node(Kind::Text, "ITP salvat", "")], &mut store), None);
+    }
 
     #[test]
     fn rests_longer_only_when_reading_is_slow() {
         let ms = Duration::from_millis;
         assert_eq!([0, 20, 100, 300, 9000].map(|t| rest(ms(t), false)), [500, 500, 500, 1500, 10_000].map(ms));
-        assert_eq!([0, 20, 100].map(|t| rest(ms(t), true)), [60, 100, 500].map(ms));
+        assert_eq!([0, 20, 100].map(|t| rest(ms(t), true)), [30, 30, 100].map(ms));
     }
 }

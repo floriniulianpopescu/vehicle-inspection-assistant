@@ -30,6 +30,8 @@ export type Scan = {
 };
 
 export type View = {
+  /** An Identificare was started for a car that already has an ITP. Dates as 19.12.2026. */
+  alert: { vin: string; itp: string; again: string } | null;
   scans: Scan[];
   /** The phone and the tablet. */
   link: { paired: boolean; lastSeen: number | null; problem: string | null };
@@ -78,6 +80,7 @@ export const api = {
   /** The rows of the QR code; # is dark. A fresh one shuts out the devices connected before. */
   pairingCode: (fresh: boolean) => invoke<string[]>("pairing_code", { fresh }),
   setScanVin: (id: string, vin: string) => invoke<View>("set_scan_vin", { id, vin }),
+  closeAlert: () => invoke<void>("close_alert"),
   login: (id: number) => invoke<View>("run_login", { id }),
   onState: (handler: (view: View) => void) => listen<View>("state", (e) => handler(e.payload)),
 };

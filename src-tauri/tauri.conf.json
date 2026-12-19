@@ -20,6 +20,18 @@
         "minHeight": 240,
         "maximizable": false,
         "alwaysOnTop": true
+      },
+      {
+        "label": "alert",
+        "title": "Asistent ITP: mașina are deja ITP",
+        "width": 900,
+        "height": 600,
+        "center": true,
+        "visible": false,
+        "decorations": false,
+        "resizable": false,
+        "skipTaskbar": true,
+        "alwaysOnTop": true
       }
     ],
     "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost" }

@@ -7,6 +7,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+use chrono::{Local, Months, NaiveDate, TimeZone};
+
 use crate::board::Car;
 use crate::folders::{self, CarFolder, Slot};
 use crate::limits::{self, Check, Facts, Verdict};
@@ -86,6 +88,8 @@ pub struct Operation {
     last_vin_box: String,
     /// The VIN box held the same at the last two looks, so it is not being typed in.
     vin_settled: bool,
+    /// The VIN of the car the inspector was warned about: it already has an ITP.
+    pub warned: Option<String>,
     tried: HashSet<String>,
 }
 
@@ -163,6 +167,43 @@ pub fn next(nodes: &[Node], selected: Option<&str>, op: &mut Operation, cars: &[
         .or_else(|| measurements(nodes, &names, &boxes, op))
         .or_else(|| uploads(nodes, &names, op))
         .or_else(|| if has("salveaza rezultat itp") { plate(nodes, &boxes, op) } else { None })
+}
+
+/// A car with an ITP from this station gets no new Identificare for this long.
+const ITP_MONTHS: Months = Months::new(5);
+
+/// A car being identified although its last ITP is too recent.
+#[derive(Debug, PartialEq)]
+pub struct RecentItp {
+    pub vin: String,
+    pub itp: NaiveDate,
+    /// The first day without this warning.
+    pub again: NaiveDate,
+}
+
+/// Returned once for a car, as soon as its VIN or its CIV is typed.
+pub fn recent_itp(op: &mut Operation, screen: &Screen, known: &[Known], today: NaiveDate) -> Option<RecentItp> {
+    let identifying = match op.process {
+        Some(Process::Identification) => !op.identification_saved,
+        Some(Process::Itp) => false,
+        None => *screen == Screen::Search,
+    };
+    let found = known.iter().filter(|_| identifying).find_map(|car| {
+        let typed = match &op.vin {
+            Some(vin) => *vin == car.vin,
+            None => op.civ.is_some() && op.civ == car.civ,
+        };
+        let itp = typed.then_some(car.itp_at?).and_then(|at| Local.timestamp_millis_opt(at).single())?.date_naive();
+        let again = itp.checked_add_months(ITP_MONTHS)?;
+        (today < again).then(|| RecentItp { vin: car.vin.clone(), itp, again })
+    });
+    let before = std::mem::replace(&mut op.warned, found.as_ref().map(|f| f.vin.clone()));
+    found.filter(|f| before.as_ref() != Some(&f.vin))
+}
+
+/// SIRAR accepted the typed CIV and VIN: the card with the car found offers to go on.
+pub fn car_found(nodes: &[Node]) -> bool {
+    nodes.iter().any(|n| n.enabled && normalize(&n.name) == "incepe identificarea")
 }
 
 /// CIV typed: adds the VIN. Last 4 of the VIN typed: adds both.
@@ -853,7 +894,7 @@ mod tests {
     #[test]
     fn completes_the_search_from_all_the_cars() {
         let page = |civ: &str, vin: &str| vec![edit("Serie CIV", civ), edit("Număr identificare", vin), button("Caută")];
-        let known = |civ: Option<&str>, vin: &str| Known { civ: civ.map(Into::into), vin: vin.into() };
+        let known = |civ: Option<&str>, vin: &str| Known { civ: civ.map(Into::into), vin: vin.into(), itp_at: None };
         let cars = [known(None, VIN), known(Some("L999999"), "WVWZZZ1JZ3W000002")];
         let look = |page: &[Node], op: &mut Operation, known: &[Known]| next(page, None, op, &[]).or_else(|| recall(page, op, known));
 
@@ -889,6 +930,47 @@ mod tests {
         look(&page("L999999", "0001"), &mut op, &cars);
         assert_eq!(look(&page("L999999", "0001"), &mut op, &cars), None);
         assert_eq!(look(&page("L999999", VIN), &mut Operation::default(), &cars), None);
+    }
+
+    #[test]
+    fn warns_once_about_a_car_with_a_recent_itp() {
+        let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let at = Local.with_ymd_and_hms(2026, 12, 19, 18, 0, 0).unwrap().timestamp_millis();
+        let known = [
+            Known { civ: Some("K123456".into()), vin: VIN.into(), itp_at: Some(at) },
+            Known { civ: Some("L999999".into()), vin: "WVWZZZ1JZ3W000002".into(), itp_at: None },
+        ];
+        let start = |process, civ: &str, vin: Option<&str>| Operation {
+            process,
+            civ: Some(civ.into()),
+            vin: vin.map(Into::into),
+            ..Default::default()
+        };
+        let warn = |op: &mut Operation, today| recent_itp(op, &Screen::Search, &known, today);
+        let expected = RecentItp { vin: VIN.into(), itp: day(2026, 12, 19), again: day(2027, 5, 19) };
+        let identification = Some(Process::Identification);
+
+        // Already with the CIV, and not once more when the VIN is in too.
+        let mut op = start(identification, "K123456", None);
+        assert_eq!(warn(&mut op, day(2026, 12, 19)), Some(expected));
+        op.vin = Some(VIN.into());
+        assert_eq!(warn(&mut op, day(2026, 12, 19)), None);
+        // Another car, then this one again.
+        op.vin = Some("WVWZZZ1JZ3W000002".into());
+        assert_eq!((warn(&mut op, day(2026, 12, 19)), op.warned.clone()), (None, None));
+        op.vin = Some(VIN.into());
+        assert!(warn(&mut op, day(2026, 12, 19)).is_some());
+        // With a new CIV, and until the five months have passed.
+        assert!(warn(&mut start(identification, "M111111", Some(VIN)), day(2027, 5, 18)).is_some());
+        assert_eq!(warn(&mut start(identification, "K123456", Some(VIN)), day(2027, 5, 19)), None);
+        // Not during its ITP, and not for a car without one.
+        assert_eq!(warn(&mut start(Some(Process::Itp), "K123456", Some(VIN)), day(2026, 12, 19)), None);
+        assert_eq!(warn(&mut start(identification, "L999999", None), day(2026, 12, 19)), None);
+        let mut saved = start(identification, "K123456", Some(VIN));
+        saved.identification_saved = true;
+        assert_eq!(warn(&mut saved, day(2026, 12, 19)), None);
+        assert!(warn(&mut start(None, "K123456", None), day(2026, 12, 19)).is_some());
+        assert_eq!(recent_itp(&mut start(None, "K123456", None), &Screen::Unknown, &known, day(2026, 12, 19)), None);
     }
 
     /// How many looks it takes until the assistant does something.

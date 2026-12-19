@@ -43,6 +43,10 @@ Tauri 2 + Rust + React, like the other two apps in the suite. Interface in Roman
     folder to `CODE (1).jpg`, `CODE (2).png`… with the transaction code from that card. If a file was
     in use, a double-click on the code tries again
 
+- **Car with a recent ITP:** if the CIV or VIN typed at an Identificare belongs to a car whose ITP was
+  saved here less than 5 calendar months ago, a red warning covers the SIRAR window until "Am înțeles"
+  is pressed. It knows only the ITPs in this PC's history, and does not know their result
+
 It never presses "Caută", "Pasul următor", "Continuă" or "Salvează…". It tries each thing once
 per operation and leaves boxes that already have a value alone. If anything is missing or
 unclear it leaves it to the inspector and says so.
@@ -52,8 +56,8 @@ unclear it leaves it to the inspector and says so.
   (TCP, and UDP to be found again when the PC's address changes), only from the local network, and
   only once a QR code was made. Everything is encrypted with the key in that code. The assistant
   itself sends nothing except its answers.
-  - a photographed VIN joins the history; at the Identificare the last 4 fill it in, and the CIV
-    typed there is remembered. For a car seen before, the last 4 fill in both. A new CIV replaces the old
+  - a photographed VIN is kept until the assistant closes, not in the database; at the Identificare
+    the last 4 fill it in, and the CIV typed there is remembered. For a car seen before, the last 4 fill in both. A new CIV replaces the old
   - diagnosis pages wait in `diagnosis/` until the ITP shows the car's VIN and the folder is found
     by the odometer. Page 1 goes to "Listing OBD", the next ones to "Listing suplimentar 1" and 2,
     only if there is a "Listing OBD". Reports not matched are deleted after 30 days
@@ -91,8 +95,8 @@ cars after 30 days. Text boxes are never read on
 a login screen, except to check the user and station code the assistant has just filled in.
 Password boxes are never read at all.
 
-The same file holds the **history**, in the table `history`: CIV, VIN, when the Identificare and the
-ITP were saved, and the transaction code of every car. Also encrypted, kept for good, and not shown in
+The same file holds the **history**, in the table `history`: CIV, VIN, when SIRAR found the car at the Identificare, when the
+ITP was saved, and the transaction code of every car. Also encrypted, kept for good, and not shown in
 the window.
 To read it: `bun tools/show-cars.ts`, as the same Windows user on the same PC.
 

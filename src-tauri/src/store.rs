@@ -21,7 +21,8 @@ pub struct PastCar {
     pub itp_at: Option<i64>,
     /// "Cod tranzacție" of the ITP.
     pub code: Option<String>,
-    /// When its VIN was last photographed with the phone.
+    /// When its VIN was photographed. Not written any more, only read from older entries:
+    /// a car is saved once SIRAR has found it.
     #[serde(default)]
     pub photographed_at: Option<i64>,
 }
@@ -31,6 +32,8 @@ pub struct PastCar {
 pub struct Known {
     pub civ: Option<String>,
     pub vin: String,
+    /// Its last ITP.
+    pub itp_at: Option<i64>,
 }
 
 /// From the history, newest first.
@@ -39,12 +42,13 @@ pub fn known(history: &[PastCar]) -> Vec<Known> {
     let mut places: HashMap<&str, usize> = HashMap::new();
     for car in history {
         let place = *places.entry(&car.vin).or_insert_with(|| {
-            cars.push(Known { civ: None, vin: car.vin.clone() });
+            cars.push(Known { civ: None, vin: car.vin.clone(), itp_at: None });
             cars.len() - 1
         });
         if cars[place].civ.is_none() {
             cars[place].civ = car.civ.clone();
         }
+        cars[place].itp_at = cars[place].itp_at.max(car.itp_at);
     }
     cars
 }
@@ -111,17 +115,10 @@ impl Store {
         Ok(cars)
     }
 
-    /// An Identificare was saved. Done again before the ITP, it is still the same car.
+    /// SIRAR found the car for an Identificare. Done again before the ITP, it is still the same car.
     pub fn identified(&mut self, civ: Option<&str>, vin: &str, at: i64) -> Result<(), String> {
         let mut car = self.unfinished(civ, vin)?;
         car.identified_at = Some(at);
-        self.keep(&car)
-    }
-
-    /// Its VIN was photographed. The CIV comes with the Identificare.
-    pub fn photographed(&mut self, vin: &str, at: i64) -> Result<(), String> {
-        let mut car = self.unfinished(None, vin)?;
-        car.photographed_at = Some(at);
         self.keep(&car)
     }
 
@@ -226,25 +223,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_photographed_vin_gets_its_civ_and_a_new_civ_replaces_the_old() {
+    fn a_new_civ_replaces_the_old_and_the_last_itp_is_known() {
         const A: &str = "WVWZZZ1JZ3W000001";
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(dir.path()).unwrap();
         let now = |store: &Store| {
             let history = store.history().unwrap();
-            (history.len(), known(&history).into_iter().map(|k| k.civ).collect::<Vec<_>>())
+            (history.len(), known(&history).into_iter().map(|k| (k.civ, k.itp_at)).collect::<Vec<_>>())
         };
-        store.photographed(A, 10).unwrap();
-        store.photographed(A, 11).unwrap();
-        assert_eq!(now(&store), (1, vec![None]));
         store.identified(Some("K123456"), A, 20).unwrap();
-        assert_eq!(now(&store), (1, vec![Some("K123456".into())]));
+        assert_eq!(now(&store), (1, vec![(Some("K123456".into()), None)]));
         store.itp_saved(None, A, 30, "AB12CD34EF").unwrap();
-        // The next inspection: known from the photo on, then with another CIV.
-        store.photographed(A, 40).unwrap();
-        assert_eq!(now(&store), (2, vec![Some("K123456".into())]));
+        assert_eq!(now(&store), (1, vec![(Some("K123456".into()), Some(30))]));
+        // The next inspection, with another CIV. The ITP before it is still the last one.
         store.identified(Some("L999999"), A, 50).unwrap();
-        assert_eq!(now(&store), (2, vec![Some("L999999".into())]));
+        assert_eq!(now(&store), (2, vec![(Some("L999999".into()), Some(30))]));
+        store.itp_saved(None, A, 60, "AB12CD34EG").unwrap();
+        assert_eq!(now(&store).1[0].1, Some(60));
 
         // A photo alone comes back from a backup only once.
         let history = store.history().unwrap();

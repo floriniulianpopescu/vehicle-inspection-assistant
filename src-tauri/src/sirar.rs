@@ -48,6 +48,9 @@ mod platform {
         pub fn pick(&self, _: &Page, _: usize) -> Result<bool, String> {
             Err(ONLY.into())
         }
+        pub fn uploaded(&self, _: &Page, _: usize) -> bool {
+            false
+        }
         pub fn open(&self, _: &Page, _: usize) -> Result<(), String> {
             Err(ONLY.into())
         }
@@ -56,6 +59,10 @@ mod platform {
         }
     }
     pub fn beep() {}
+    pub fn area(_: WindowId) -> Option<(i32, i32, u32, u32)> {
+        None
+    }
+    pub fn focus(_: WindowId) {}
     pub fn windows() -> Vec<WindowId> {
         Vec::new()
     }
@@ -90,23 +97,24 @@ mod platform {
     use std::path::Path;
     use std::time::{Duration, Instant};
 
-    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
+    use windows::Win32::Foundation::{CloseHandle, COLORREF, HWND, LPARAM, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
         BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
         DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
     };
     use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
-    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
     use windows::Win32::System::Diagnostics::Debug::MessageBeep;
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     };
     use windows::Win32::UI::Accessibility::*;
     use windows::Win32::UI::WindowsAndMessaging::{
-        BM_CLICK, EnumChildWindows, EnumWindows, GW_OWNER, GetClassNameW, GetDlgCtrlID, GetDlgItem,
-        GetForegroundWindow, GetParent, GetWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-        IsWindowVisible, MB_ICONEXCLAMATION, PostMessageW, SMTO_ABORTIFHUNG, SW_HIDE, SW_RESTORE, SW_SHOW,
-        SW_SHOWNOACTIVATE, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_COMMAND, WM_GETTEXT, WM_SETTEXT,
+        BM_CLICK, EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetDlgCtrlID, GetDlgItem,
+        GetForegroundWindow, GetParent, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, LWA_ALPHA, MB_ICONEXCLAMATION, PostMessageW,
+        SMTO_ABORTIFHUNG, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SendMessageTimeoutW, SetForegroundWindow,
+        SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindow, WM_COMMAND, WM_GETTEXT, WM_SETTEXT, WS_EX_LAYERED,
     };
     use windows::core::{BOOL, BSTR, HSTRING, Interface, PWSTR};
 
@@ -123,6 +131,8 @@ mod platform {
     const DIALOG_CANCEL: i32 = 2;
     const DIALOG_FILE_NAME: i32 = 1148;
     const DIALOG_WAIT: Duration = Duration::from_secs(15);
+    /// How long to watch one slot for its picture. After that the page is read as usual.
+    const UPLOADED_WAIT: Duration = Duration::from_secs(3);
     /// Fewer elements than this is just the window frame, not a page.
     const MIN_NODES: usize = 8;
     const MAX_NODES: usize = 5000;
@@ -131,6 +141,22 @@ mod platform {
     pub struct Reader {
         automation: IUIAutomation,
         cache: IUIAutomationCacheRequest,
+    }
+
+    struct Press(IUIAutomationInvokePattern);
+    // Used only in the multithreaded apartment, where any thread may call it.
+    unsafe impl Send for Press {}
+    impl Press {
+        fn run(self) {
+            unsafe {
+                let ready = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+                let _ = self.0.Invoke();
+                drop(self);
+                if ready {
+                    CoUninitialize();
+                }
+            }
+        }
     }
 
     impl Reader {
@@ -224,16 +250,29 @@ mod platform {
                     // Most slots are below the visible part of the page.
                     let _ = item.ScrollIntoView();
                 }
-                let pressed = element
-                    .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-                    .and_then(|button| button.Invoke());
-                // With a file dialog opening, SIRAR may answer too late although the press
-                // worked. The dialog itself tells.
+                const FAILED: &str = "Nu pot apăsa butonul din SIRAR. Apăsați-l dvs.";
+                let button: IUIAutomationInvokePattern =
+                    element.GetCurrentPatternAs(UIA_InvokePatternId).map_err(|_| FAILED)?;
                 if name == UPLOAD {
+                    // SIRAR may answer only after the file dialog is closed, so it is not waited
+                    // for. The dialog itself tells whether the press worked.
+                    let press = Press(button);
+                    std::thread::spawn(move || press.run());
                     return Ok(());
                 }
-                pressed.map_err(|_| "Nu pot apăsa butonul din SIRAR. Apăsați-l dvs.".to_string())
+                button.Invoke().map_err(|_| FAILED.to_string())
             }
+        }
+
+        /// Waits until the "Încarcă" button just used is no longer there, which means SIRAR has the
+        /// picture. Asks only about that button, much quicker than reading the page again.
+        pub fn uploaded(&self, page: &Page, index: usize) -> bool {
+            let element = &page.elements[index];
+            let gone = || {
+                let name = unsafe { element.CurrentName() };
+                (!name.is_ok_and(|n| normalize(&n.to_string()) == UPLOAD)).then_some(())
+            };
+            wait_up_to(UPLOADED_WAIT, gone).is_some()
         }
 
         /// Opens a choice box.
@@ -324,6 +363,24 @@ mod platform {
         (!window.is_invalid() && is_sirar(window, WINDOW_CLASS)).then_some(window.0 as WindowId)
     }
 
+    /// Where the window is on the screen: left, top, width, height.
+    pub fn area(window: WindowId) -> Option<(i32, i32, u32, u32)> {
+        let mut area = RECT::default();
+        unsafe {
+            if IsIconic(handle(window)).as_bool() {
+                return None;
+            }
+            GetWindowRect(handle(window), &mut area).ok()?;
+        }
+        let (width, height) = (area.right - area.left, area.bottom - area.top);
+        (width > 0 && height > 0).then_some((area.left, area.top, width as u32, height as u32))
+    }
+
+    /// Gives the keyboard back to SIRAR. Windows allows it only while the assistant is in front.
+    pub fn focus(window: WindowId) {
+        let _ = unsafe { SetForegroundWindow(handle(window)) };
+    }
+
     /// The inspector clicked on the assistant, or Windows is just changing windows: no other
     /// program is being used.
     pub fn assistant_in_front() -> bool {
@@ -356,7 +413,7 @@ mod platform {
             if started.elapsed() > limit {
                 return None;
             }
-            std::thread::sleep(Duration::from_millis(30));
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -393,9 +450,27 @@ mod platform {
             && let Some(dialog) = dialog(window)
         {
             press_in_dialog(handle(dialog), DIALOG_CANCEL);
-            wait_up_to(Duration::from_secs(2), || self::dialog(window).is_none().then_some(()));
+            if wait_up_to(Duration::from_secs(2), || self::dialog(window).is_none().then_some(())).is_none() {
+                // The inspector has to close it, so it must be seen.
+                set_unseen(handle(dialog), false);
+            }
         }
         chosen
+    }
+
+    /// Makes a window fully transparent, or normal again. It stays where it is and works the same.
+    fn set_unseen(window: HWND, unseen: bool) {
+        unsafe {
+            let style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+            let layered = WS_EX_LAYERED.0 as isize;
+            if unseen {
+                SetWindowLongPtrW(window, GWL_EXSTYLE, style | layered);
+                let _ = SetLayeredWindowAttributes(window, COLORREF(0), 0, LWA_ALPHA);
+            } else {
+                let _ = SetLayeredWindowAttributes(window, COLORREF(0), 255, LWA_ALPHA);
+                SetWindowLongPtrW(window, GWL_EXSTYLE, style & !layered);
+            }
+        }
     }
 
     fn press_in_dialog(dialog: HWND, button: i32) {
@@ -421,6 +496,8 @@ mod platform {
             Some((dialog, name_box))
         })
         .ok_or("Nu a apărut fereastra de alegere a fișierului. Încărcați dvs.")?;
+        // The inspector has nothing to do in it, so it does not flash up for every picture.
+        set_unseen(dialog, true);
         const FAILED: &str = "Nu pot completa fișierul. Alegeți-l dvs.";
         let wanted = file.to_string_lossy().into_owned();
         let text: Vec<u16> = wanted.encode_utf16().chain([0]).collect();
@@ -438,7 +515,8 @@ mod platform {
         let was_front = unsafe { GetForegroundWindow() } == dialog;
         let closed = || self::dialog(window).is_none().then_some(());
         // A dialog that is still opening may drop the text or the press: both are tried again.
-        let done = (0..5).any(|time| {
+        // Quickly at first, so that one dropped press does not cost seconds.
+        let done = [150, 300, 600, 1000, 2000, 2000, 2000].into_iter().enumerate().any(|(time, wait)| {
             if shown() != wanted {
                 let mut result = 0usize;
                 unsafe {
@@ -448,8 +526,7 @@ mod platform {
                     );
                 }
             }
-            // Longer only if the dialog was not ready the first time.
-            std::thread::sleep(Duration::from_millis(if time == 0 { 40 } else { 200 }));
+            std::thread::sleep(Duration::from_millis(10));
             if shown() == wanted {
                 match unsafe { GetDlgItem(Some(dialog), DIALOG_OK) } {
                     Ok(button) if time % 2 == 0 => {
@@ -458,7 +535,7 @@ mod platform {
                     _ => press_in_dialog(dialog, DIALOG_OK),
                 }
             }
-            wait_up_to(Duration::from_secs(2), closed).is_some()
+            wait_up_to(Duration::from_millis(wait), closed).is_some()
         });
         if !done {
             return Err(FAILED.into());
@@ -636,5 +713,6 @@ mod platform {
 }
 
 pub use platform::{
-    Reader, assistant_in_front, beep, choose_file, confirm_print, dialog, front, hide, screenshot, show, windows,
+    Reader, area, assistant_in_front, beep, choose_file, confirm_print, dialog, focus, front, hide, screenshot, show,
+    windows,
 };
