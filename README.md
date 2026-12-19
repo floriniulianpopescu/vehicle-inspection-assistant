@@ -30,9 +30,10 @@ Tauri 2 + Rust + React, like the other two apps in the suite. Interface in Roman
   - search: from the CIV, or the last 4 of the VIN, fills in the rest of a car already identified
   - prints Raport ITP and Certificat ITP once, on the default printer, after the PDF has loaded
   - copies the odometer to its confirmation box and finds the car's photo folder by it
-  - stamps the brake, gas and opacimeter reports named `raport…` in that folder with the stamp of
+  - stamps the reports named `raport…` in that folder, and every page of the diagnosis report, with the stamp of
     the inspector who logged in: the one with the same name as the login button in the suite's
-    stamp app, at its saved position. The original goes to the Recycle Bin. Nothing is stamped
+    stamp app, at its saved position. A diagnosis page has another shape: there the stamp keeps its
+    proportion and distance from the bottom right corner, and moves up if there is text. The original goes to the Recycle Bin. Nothing is stamped
     twice, or after a login without the assistant's button
   - fills in brake and emission values read from the reports; selects "Rezultatele sunt
     conforme" for each only if the report says "Admis" and the values meet the RNTR 1 limits

@@ -721,7 +721,7 @@ fn find_photos(app: AppHandle, shared: Shared) {
                 };
                 let (count, problem) = stamper.stamp(folder, inspector.as_deref());
                 let done = (count > 0).then(|| {
-                    let reports = if count == 1 { "raport ștampilat".into() } else { format!("{count} rapoarte ștampilate") };
+                    let reports = if count == 1 { "O pagină ștampilată".into() } else { format!("{count} pagini ștampilate") };
                     format!("{reports} cu „{}”.", inspector.unwrap_or_default())
                 });
                 stamped.push((*window, done, problem));
@@ -768,10 +768,11 @@ fn find_photos(app: AppHandle, shared: Shared) {
                 inner.save();
                 changed = true;
             }
-            changed |= file_scans(inner);
             if changed {
                 let _ = app.emit("state", inner.view());
             }
+            drop(guard);
+            file_scans(&app, &shared, &stamper);
         }
         thread::sleep(PHOTOS_POLL);
     }
@@ -855,28 +856,50 @@ fn take_in(shared: &Shared, message: link::Message, pages: &[Vec<u8>]) -> Result
     Ok(())
 }
 
-/// Moves the diagnosis reports whose car's folder is now known. True if there was any.
-fn file_scans(inner: &mut Inner) -> bool {
-    let mut changed = false;
-    for op in inner.operations.values_mut().filter(|op| !op.itp_saved) {
-        let (Some(vin), Some(folder)) = (op.vin.clone(), op.folder.clone()) else { continue };
-        for scan in inner.scans.iter().filter(|s| s.vin.as_ref() == Some(&vin)) {
-            let (failed, text) = match inner.inbox.file(scan, &folder.path, now_ms()) {
-                Ok(()) => (false, "Raportul de diagnoză este în dosarul mașinii.".to_string()),
-                // Tried again at the next look, but told once.
-                Err(problem) if op.once(&problem) => (true, problem),
-                Err(_) => continue,
-            };
-            changed = true;
-            if !inner.note.as_ref().is_some_and(|n| n.running) {
-                inner.note = Some(Note { running: false, failed, text });
+/// Moves the diagnosis reports whose car's folder is now known, with the stamp already on them, so
+/// that no page is uploaded without it.
+fn file_scans(app: &AppHandle, shared: &Shared, stamper: &Stamper) {
+    let (inbox, ready) = {
+        let inner = lock(shared);
+        let mut ready = Vec::new();
+        for (window, op) in inner.operations.iter().filter(|(_, op)| !op.itp_saved) {
+            let (Some(vin), Some(folder)) = (&op.vin, &op.folder) else { continue };
+            for scan in inner.scans.iter().filter(|s| s.vin.as_ref() == Some(vin)) {
+                ready.push((*window, scan.clone(), folder.clone(), inner.inspector(*window)));
             }
         }
-    }
-    if changed {
+        (inner.inbox.clone(), ready)
+    };
+    for (window, scan, folder, inspector) in ready {
+        // Takes a while, so without the lock. Nothing is written yet.
+        let (stamped, unstamped) = stamper.pages(&inbox.pages(&scan), &folder, inspector.as_deref());
+        let mut guard = lock(shared);
+        let inner = &mut *guard;
+        // Still the same ITP, the same inspector and the same report?
+        let same = inner.inspector(window) == inspector && inner.scans.contains(&scan);
+        let Some(op) = inner.operations.get_mut(&window).filter(|op| {
+            same && !op.itp_saved && op.vin == scan.vin && op.folder.as_ref().is_some_and(|f| f.path == folder.path)
+        }) else {
+            continue;
+        };
+        let (failed, text) = match inbox.file(&scan, &stamped, &folder.path, now_ms()) {
+            Ok(()) => match unstamped {
+                None => (false, "Raportul de diagnoză este ștampilat, în dosarul mașinii.".to_string()),
+                Some(problem) => {
+                    op.unstamped = true;
+                    (true, format!("Raportul de diagnoză este în dosar, dar fără ștampilă. {problem}"))
+                }
+            },
+            // Tried again at the next look, but told once.
+            Err(problem) if op.once(&problem) => (true, problem),
+            Err(_) => continue,
+        };
+        if !inner.note.as_ref().is_some_and(|n| n.running) {
+            inner.note = Some(Note { running: false, failed, text });
+        }
         inner.scans = inner.inbox.waiting(now_ms());
+        let _ = app.emit("state", inner.view());
     }
-    changed
 }
 
 /// Copies the history to the chosen folder after every change, and brings back what a copy

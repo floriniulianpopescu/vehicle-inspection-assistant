@@ -87,14 +87,22 @@ impl Inbox {
         self.write(&scan).map_err(|e| e.to_string())
     }
 
-    /// Moves the pages to the car's folder, which may be on another drive.
-    pub fn file(&self, scan: &Scan, folder: &Path, now: i64) -> Result<(), String> {
+    pub fn pages(&self, scan: &Scan) -> Vec<PathBuf> {
+        (1..=scan.pages).map(|n| self.dir.join(&scan.id).join(page_name(&scan.id, n))).collect()
+    }
+
+    /// Moves the pages to the car's folder, which may be on another drive. Those in `stamped`
+    /// replace the received ones.
+    pub fn file(&self, scan: &Scan, stamped: &[Option<Vec<u8>>], folder: &Path, now: i64) -> Result<(), String> {
         let pages = || (1..=scan.pages).map(|n| page_name(&scan.id, n));
         let copy = || -> std::io::Result<()> {
-            for name in pages() {
+            for (index, name) in pages().enumerate() {
                 // Under a hidden name until it is complete: the folder is being watched.
                 let part = folder.join(format!(".{name}.part"));
-                fs::copy(self.dir.join(&scan.id).join(&name), &part)?;
+                match stamped.get(index) {
+                    Some(Some(page)) => fs::write(&part, page)?,
+                    _ => fs::copy(self.dir.join(&scan.id).join(&name), &part).map(|_| ())?,
+                }
                 fs::rename(part, folder.join(name))?;
             }
             self.write(&Scan { filed_at: Some(now), ..scan.clone() })
@@ -164,11 +172,13 @@ mod tests {
         let scan = inbox.add(ID, Some("wvwzzz1jz3w000001"), &pages, 5).unwrap();
         assert_eq!((scan.vin.as_deref(), inbox.waiting(6)), (Some(VIN), vec![scan.clone()]));
 
-        inbox.file(&scan, car.path(), 7).unwrap();
+        assert_eq!(fs::read(&inbox.pages(&scan)[10]).unwrap(), page("11"));
+        inbox.file(&scan, &[Some(page("1 cu ștampilă")), None], car.path(), 7).unwrap();
         let files: Vec<PathBuf> = fs::read_dir(car.path()).unwrap().flatten().map(|e| e.path()).collect();
         assert_eq!(files.len(), 11);
         // In the order of the pages, not of the letters.
         let sorted = newest(&files);
+        assert_eq!(fs::read(&sorted[0]).unwrap(), page("1 cu ștampilă"));
         assert_eq!(fs::read(&sorted[1]).unwrap(), page("2"));
         assert_eq!(fs::read(&sorted[10]).unwrap(), page("11"));
         // Sent again, because the tablet did not hear the answer.
